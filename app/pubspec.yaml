@@ -49,7 +49,7 @@ dependencies:
   cryptography: ^2.9.0
   # Exact: trailer.dart's workarounds are tried against this beta (flutter_inappwebview_windows 0.7.0-beta.3)
   flutter_inappwebview: 6.2.0-beta.3
-  flutter_svg: ^2.3.2
+  flutter_svg: ^2.5.1
   screen_brightness: ^2.1.11
   # Finds Chromecasts on the local network (mDNS service discovery)
   bonsoir: ^7.1.6
