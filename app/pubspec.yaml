@@ -50,7 +50,7 @@ dependencies:
   # Exact: trailer.dart's workarounds are tried against this beta (flutter_inappwebview_windows 0.7.0-beta.3)
   flutter_inappwebview: 6.2.0-beta.3
   flutter_svg: ^2.3.2
-  screen_brightness: ^2.1.11
+  screen_brightness: ^2.1.12
   # Finds Chromecasts on the local network (mDNS service discovery)
   bonsoir: ^7.1.6
   # The app's own title bar and the player's full screen on Windows. 0.5: a desktop-only plugin;
