@@ -334,6 +334,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     Pip.onPlayPause = _togglePlay;
     Pip.onClosed = _onPipClosed;
     Pip.active.addListener(_onPip);
+    _fullscreen = DesktopWindow.instance.fullScreen.value;
+    DesktopWindow.instance.fullScreen.addListener(_followFullscreen);
     _lifecycle = AppLifecycleListener(onStateChange: _onAppState);
     Pip.supported().then((on) => mounted && on ? setState(() => _pip = true) : null);
     if (_mobile && !isTv) _readBrightness(); // ready for the first move
@@ -665,6 +667,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _noteTime();
     _lockHintTimer?.cancel();
     Pip.active.removeListener(_onPip);
+    DesktopWindow.instance.fullScreen.removeListener(_followFullscreen);
     _lifecycle.dispose();
     _tapChannel(off: true);
     _relay?.close(); // what was recorded is kept
@@ -706,9 +709,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  Future<void> _setFullscreen(bool on) async {
-    await DesktopWindow.instance.setFullScreen(on); // the desktop title bar hides meanwhile
-    if (mounted) setState(() => _fullscreen = on);
+  /// [_fullscreen] follows what was done ([_followFullscreen]): a browser may refuse, or leave full
+  /// screen by itself (Esc).
+  Future<void> _setFullscreen(bool on) =>
+      DesktopWindow.instance.setFullScreen(on); // the desktop title bar hides meanwhile
+
+  void _followFullscreen() {
+    final on = DesktopWindow.instance.fullScreen.value;
+    if (mounted && on != _fullscreen) setState(() => _fullscreen = on);
   }
 
   @override

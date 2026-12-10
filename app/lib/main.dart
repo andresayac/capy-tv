@@ -38,6 +38,7 @@ import 'ui/playlists_screen.dart';
 import 'ui/profiles_screen.dart';
 import 'ui/remote_keys.dart';
 import 'ui/screensaver.dart';
+import 'ui/sideways.dart';
 import 'ui/theme.dart';
 import 'ui/title_bar.dart';
 
@@ -258,27 +259,29 @@ class IptvApp extends StatelessWidget {
     // An idle screen shows this week's backdrops, whatever screen it was on; using the desktop
     // title bar is no idle time
     builder: (context, child) => _ReduceMotion(
-      child: _ShortBars(
-        child: IdleWatcher(
-          navigator: appNavigator,
-          child: WindowFrame(
-            child: _CompanionNotices(
-              child: ValueListenableBuilder<Library?>(
-                valueListenable: currentLibrary,
-                builder: (_, library, _) => LibraryScope(
-                  library: library,
-                  child: isTv
-                      ? Shortcuts(
-                          shortcuts: tvShortcuts,
-                          child: Actions(actions: {DirectionalFocusIntent: ScrollWhenStuckAction()}, child: child!),
-                        )
-                      // A keyboard goes back too, without tabbing to the back arrow
-                      : isWindows || isLinux || isMacOS
-                      ? Shortcuts(
-                          shortcuts: desktopShortcuts,
-                          child: Actions(actions: {GoBackIntent: GoBackAction(appNavigator)}, child: child!),
-                        )
-                      : child!,
+      child: Sideways(
+        child: _ShortBars(
+          child: IdleWatcher(
+            navigator: appNavigator,
+            child: WindowFrame(
+              child: _CompanionNotices(
+                child: ValueListenableBuilder<Library?>(
+                  valueListenable: currentLibrary,
+                  builder: (_, library, _) => LibraryScope(
+                    library: library,
+                    child: isTv
+                        ? Shortcuts(
+                            shortcuts: tvShortcuts,
+                            child: Actions(actions: {DirectionalFocusIntent: ScrollWhenStuckAction()}, child: child!),
+                          )
+                        // A keyboard goes back too, without tabbing to the back arrow
+                        : isWindows || isLinux || isMacOS
+                        ? Shortcuts(
+                            shortcuts: desktopShortcuts,
+                            child: Actions(actions: {GoBackIntent: GoBackAction(appNavigator)}, child: child!),
+                          )
+                        : child!,
+                  ),
                 ),
               ),
             ),
