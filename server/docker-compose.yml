@@ -10,6 +10,7 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: "1"
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       # Accounts only with this invitation code. With none, no new accounts, unless SIGNUP_OPEN=1:
       # anyone who finds the server may make one. Not there at all, compose stops: say which
       SIGNUP_CODE: ${SIGNUP_CODE?set SIGNUP_CODE in .env (empty: no new accounts)}
