@@ -37,11 +37,23 @@ does not import `.env` or embed any provider or AI credentials. TMDB features
 require a separate build with your own `TMDB_API_KEY`; any values compiled into
 a browser app can be read by its visitors.
 
-The generated index includes its Flutter bootstrap and loads the application
-script with a release-specific query parameter. This avoids reusing an older
-application script when a hosting template gives JavaScript a long cache TTL.
-The index itself must still be revalidated. Purge any previously cached index
-from Cloudflare when updating a site that used a long cache lifetime.
+Hosting templates such as Hestia's nginx serve `.js`, `.css`, `.json` and
+`.wasm` with a cache lifetime of years, ignoring `.htaccess`, and Cloudflare
+keeps them as long. So the generated index names every file by its release,
+and only the index itself must be revalidated:
+
+- the application script and the loose files the index loads (`manifest.json`,
+  `pwa-install.*`, the icons) carry a release-specific `?v=` query;
+- `canvaskit/` (the renderer) and `movi/` (the file player) are moved into a
+  subfolder named after a hash of their contents, and the app's assets are
+  copied into `assets-v/<hash>/`. A release adds a folder only where something
+  in it changed. `assets/` also stays in place, because media_kit loads its
+  `hls.js` from there by a fixed path.
+
+`window.capyDirs` in the published `index.html` names the folders in use; older
+subfolders of `canvaskit/`, `movi/` and `assets-v/` can be deleted a few days
+after an update. Do not let Cloudflare cache the index; if it did before, purge
+that page once.
 
 The web sync reader uses a browser-compatible gzip codec for the same encrypted
 format used by native devices. On its first successful sync after this update,

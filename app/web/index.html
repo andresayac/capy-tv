@@ -11,10 +11,19 @@
   <meta name="apple-mobile-web-app-title" content="Capy TV">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Capy TV</title>
-  <link rel="manifest" href="manifest.json">
-  <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="pwa-install.css">
+  <link rel="manifest" href="manifest.json?v={{CAPY_WEB_BUILD}}">
+  <link rel="icon" type="image/png" href="favicon.png?v={{CAPY_WEB_BUILD}}">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v={{CAPY_WEB_BUILD}}">
+  <link rel="stylesheet" href="pwa-install.css?v={{CAPY_WEB_BUILD}}">
+  <!--
+    The release's files, as the host and Cloudflare may keep a .js, .css or .json for years whatever
+    the release says: those named here carry ?v= and the release's build, and tool/build_web.ps1
+    moves the folders below into ones named after what is in them, and says so here. A plain
+    `flutter build web` or `flutter run` leaves them where they are (null: Flutter's own place).
+  -->
+  <script>
+    window.capyDirs = {"canvaskit":null,"assets":null,"movi":"movi/"};
+  </script>
   <!--
     The movi-player element (WebCodecs + FFmpeg-WASM) is what plays a stream in a browser:
     the native <video> cannot open an IPTV .ts, cannot switch its audio languages, and chokes
@@ -25,7 +34,7 @@
   -->
   <script type="module">
     // Not fatal when absent: the player screen falls back to the browser's own <video>.
-    import('./movi/capy-movi.js').catch((e) => {
+    import(`./${window.capyDirs.movi}capy-movi.js`).catch((e) => {
       console.warn('movi-player is not available; playback falls back to <video>.', e);
     });
   </script>
@@ -69,14 +78,14 @@
 </head>
 <body>
   <div id="splash">
-    <img src="capy-icon.svg" alt="Capy TV">
+    <img src="capy-icon.svg?v={{CAPY_WEB_BUILD}}" alt="Capy TV">
   </div>
   <aside id="capy-install" hidden aria-label="Install Capy TV">
     <button id="capy-install-open" type="button" aria-haspopup="dialog" aria-controls="capy-install-dialog">Install Capy TV</button>
     <button id="capy-install-dismiss" type="button" aria-label="Dismiss installation tip">&times;</button>
   </aside>
   <dialog id="capy-install-dialog" aria-labelledby="capy-install-title">
-    <img src="icons/apple-touch-icon.png" width="64" height="64" alt="">
+    <img src="icons/apple-touch-icon.png?v={{CAPY_WEB_BUILD}}" width="64" height="64" alt="">
     <h2 id="capy-install-title">Capy TV on your Home Screen</h2>
     <p id="capy-install-intro">Open this website in Safari, then:</p>
     <ol>
@@ -87,7 +96,7 @@
     <p id="capy-install-note">Next time, open Capy TV from its icon. An internet connection is needed to watch.</p>
     <form method="dialog"><button id="capy-install-close" type="submit">Got it</button></form>
   </dialog>
-  <script src="pwa-install.js" defer></script>
+  <script src="pwa-install.js?v={{CAPY_WEB_BUILD}}" defer></script>
   <!-- The entry point is inline so a host's old cached bootstrap cannot load an older app. -->
   <script>{{flutter_bootstrap_js}}</script>
   <script>

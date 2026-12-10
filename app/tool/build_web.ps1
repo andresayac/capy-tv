@@ -11,6 +11,12 @@ $repositoryDirectory = Split-Path -Parent $appDirectory
 $webDirectory = Join-Path $appDirectory 'build\web'
 $releaseDirectory = Join-Path $repositoryDirectory 'release'
 
+# A clean output: the folders versioned below must not mix with the last build's
+# (its contents: the folder itself may be open in a terminal or Explorer)
+if (Test-Path -LiteralPath $webDirectory) {
+    Get-ChildItem -LiteralPath $webDirectory -Force | Remove-Item -Recurse -Force
+}
+
 Push-Location $appDirectory
 try {
     # Serve the renderer from this hosting, rather than depending on Google's CDN.
@@ -22,6 +28,54 @@ try {
 finally {
     Pop-Location
 }
+
+# The host (Hestia's nginx) and Cloudflare keep .js, .css, .json and .wasm for years, whatever
+# .htaccess says; only index.html is asked for anew each time. So index.html names every file by
+# this release: the loose ones with ?v= and the build (see web/index.html), the folders below by
+# moving them into one named after what is in them, so a release adds a folder only where
+# something in it changed. assets also stays where it was: media_kit loads hls.js from there by a
+# fixed path.
+function Get-FolderHash([string]$Path) {
+    $lines = [string[]]@(foreach ($file in Get-ChildItem -LiteralPath $Path -Recurse -File -Force) {
+        $relative = $file.FullName.Substring($Path.Length + 1).Replace('\', '/')
+        "$relative $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)"
+    })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($lines -join "`n"))
+        return ([BitConverter]::ToString($digest) -replace '-', '').Substring(0, 12).ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+function Move-IntoVersionedFolder([string]$Name) {
+    $folder = Join-Path $webDirectory $Name
+    $hash = Get-FolderHash $folder
+    $staging = Join-Path $webDirectory "$Name.staging"
+    Move-Item -LiteralPath $folder -Destination $staging
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    Move-Item -LiteralPath $staging -Destination (Join-Path $folder $hash)
+    return "$Name/$hash/"
+}
+
+$canvasKitBase = Move-IntoVersionedFolder 'canvaskit'
+$moviBase = Move-IntoVersionedFolder 'movi'
+$assetsHash = Get-FolderHash (Join-Path $webDirectory 'assets')
+$assetsBase = "assets-v/$assetsHash/"
+$assetsCopy = Join-Path $webDirectory "assets-v\$assetsHash"
+New-Item -ItemType Directory -Path $assetsCopy -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $webDirectory 'assets') -Destination $assetsCopy -Recurse
+
+$indexPath = Join-Path $webDirectory 'index.html'
+$index = [System.IO.File]::ReadAllText($indexPath)
+$placeholder = 'window.capyDirs = {"canvaskit":null,"assets":null,"movi":"movi/"};'
+if (-not $index.Contains($placeholder)) { throw 'index.html has no window.capyDirs to fill in; no package was created.' }
+if ($index.Contains('{{CAPY_WEB_BUILD}}')) { throw 'index.html still has {{CAPY_WEB_BUILD}}; no package was created.' }
+$index = $index.Replace($placeholder, "window.capyDirs = {""canvaskit"":""$canvasKitBase"",""assets"":""$assetsBase"",""movi"":""$moviBase""};")
+[System.IO.File]::WriteAllText($indexPath, $index, (New-Object System.Text.UTF8Encoding($false)))
 
 # Keep Apache configuration even if the Flutter SDK skips dotfiles when copying web/.
 Copy-Item -LiteralPath (Join-Path $appDirectory 'web\.htaccess') -Destination (Join-Path $webDirectory '.htaccess') -Force
@@ -72,10 +126,15 @@ Para otra ruta, desde PowerShell en la raiz del repositorio:
 Para la raiz del dominio:
   .\app\tool\build_web.ps1
 
-Actualizaciones: reemplaza los archivos de la web manteniendo dominio y ruta.
+Actualizaciones: extrae el zip nuevo en la misma carpeta, manteniendo dominio y ruta.
 La app comprueba los archivos al volver a abrirse; no incluye cache offline.
-El programa se carga con una URL distinta para cada compilacion. Si Cloudflare
-tenia una pagina antigua en cache, purga esa pagina tras subir la actualizacion.
+Cada compilacion pide sus archivos con su propia version: los sueltos con ?v=
+y las carpetas canvaskit/, movi/ y assets-v/ en subcarpetas con el nombre de su
+contenido. Las copias viejas que guarden el hosting, Cloudflare o Safari no se
+mezclan con la nueva. Solo index.html debe pedirse siempre de nuevo: no lo
+guardes en cache en Cloudflare (si lo hiciste antes, purga esa pagina).
+Pasados unos dias puedes borrar las subcarpetas de canvaskit/, movi/ y assets-v/
+que no nombre el index.html actual (window.capyDirs).
 La primera sincronizacion de esta version relee los datos cifrados de la cuenta
 para recuperar listas omitidas por la version web anterior, conservando cambios
 locales. No necesitas borrar tu cuenta ni los datos del servidor.
