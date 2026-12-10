@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:io' show gzip;
 import 'dart:math';
 
+import 'package:archive/archive.dart' show GZipDecoder, GZipEncoder;
 import 'package:cryptography/cryptography.dart';
 
 import '../data/off_thread.dart';
@@ -58,7 +58,7 @@ class SyncKeys {
   /// server can neither read an item nor pass it off as another.
   Future<String> seal(String id, Object? data) async {
     final box = await _aes.encrypt(
-      gzip.encode(utf8.encode(jsonEncode(data))),
+      const GZipEncoder().encodeBytes(utf8.encode(jsonEncode(data))),
       secretKey: SecretKey(encKey),
       aad: utf8.encode(id),
     );
@@ -73,7 +73,7 @@ class SyncKeys {
       macLength: _aes.macAlgorithm.macLength,
     );
     final clear = await _aes.decrypt(box, secretKey: SecretKey(encKey), aad: utf8.encode(id));
-    return jsonDecode(utf8.decode(gzip.decode(clear)));
+    return jsonDecode(utf8.decode(const GZipDecoder().decodeBytes(clear, verify: true)));
   }
 
   /// The name of item [key] on the server: the same on every device of the account,
