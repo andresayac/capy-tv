@@ -5,6 +5,8 @@ import 'package:archive/archive.dart' show GZipDecoder, GZipEncoder;
 import 'package:cryptography/cryptography.dart';
 
 import '../data/off_thread.dart';
+import '../platform.dart' show isWeb;
+import 'argon2.dart';
 
 const _context = 'iptv-player/sync/v1';
 
@@ -101,12 +103,28 @@ class SignInKeys {
   /// Argon2id with RFC 9106's second recommended profile (64 MiB, 3 passes): a fraction of a
   /// second on a desktop, a few seconds on a TV stick, and the same cost for every guess at the
   /// password from a stolen server database. The salt comes from the email, so every device
-  /// derives the same keys without asking anyone. Runs in its own isolate to keep the UI smooth.
-  static Future<SignInKeys> password(String email, String password, {int memoryKiB = 65536, int passes = 3}) =>
-      runOffThread(() => _password(normalizeEmail(email), password, memoryKiB, passes));
+  /// derives the same keys without asking anyone. Runs in its own isolate to keep the UI smooth;
+  /// in a browser, which has none, in a worker (about 5 s on a desktop there, more on a phone,
+  /// which would freeze the page), or on the page where there is no worker.
+  static Future<SignInKeys> password(String email, String password, {int memoryKiB = 65536, int passes = 3}) async {
+    final normalized = normalizeEmail(email);
+    if (isWeb) {
+      final stretched = await argon2InWorker(
+        password: utf8.encode(password),
+        salt: await _salt(normalized),
+        memoryKiB: memoryKiB,
+        passes: passes,
+      );
+      if (stretched != null) return _split(SecretKey(stretched), '');
+    }
+    return runOffThread(() => _password(normalized, password, memoryKiB, passes));
+  }
+
+  static Future<List<int>> _salt(String email) async =>
+      (await Sha256().hash(utf8.encode('$_context/$email'))).bytes.sublist(0, 16);
 
   static Future<SignInKeys> _password(String email, String password, int memoryKiB, int passes) async {
-    final salt = (await Sha256().hash(utf8.encode('$_context/$email'))).bytes.sublist(0, 16);
+    final salt = await _salt(email);
     final master = await Argon2id(
       memory: memoryKiB,
       parallelism: 1,

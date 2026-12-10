@@ -5,7 +5,7 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#0B0B0F",
   "theme_color": "#0B0B0F",
   "description": "An open-source IPTV player for your own provider.",

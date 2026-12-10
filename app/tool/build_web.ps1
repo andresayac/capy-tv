@@ -24,6 +24,11 @@ try {
     $webBuild = [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
     & flutter build web --release --no-web-resources-cdn --base-href $BaseHref --web-define "CAPY_WEB_BUILD=$webBuild"
     if ($LASTEXITCODE -ne 0) { throw 'Flutter web build failed; no package was created.' }
+    # The worker that stretches the sync password off the page's thread (see web/index.html)
+    $worker = Join-Path $webDirectory 'argon2_worker.js'
+    & dart compile js -O2 --no-source-maps -o $worker tool/argon2_worker.dart
+    if ($LASTEXITCODE -ne 0) { throw 'The password worker did not compile; no package was created.' }
+    Remove-Item -LiteralPath "$worker.deps" -ErrorAction SilentlyContinue
 }
 finally {
     Pop-Location
@@ -116,6 +121,9 @@ Esta compilacion utiliza la ruta base: $BaseHref
 La instalacion no guarda canales para verlos sin internet. El proveedor debe
 permitir las conexiones del navegador (CORS), y los enlaces HTTP pueden ser
 bloqueados bajo HTTPS. Tambien influyen los codecs y la version de iOS.
+
+Instalada en un telefono o tablet, la app siempre se ve en horizontal: en iPhone,
+con el telefono en vertical se dibuja girada (salvo con el teclado abierto).
 
 No se incluyen canales, cuentas, claves privadas ni clave TMDB. Las funciones
 de TMDB necesitan una compilacion con tu propia clave publica. No pases el

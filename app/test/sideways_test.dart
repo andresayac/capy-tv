@@ -30,13 +30,13 @@ class _ScreenState extends State<_Screen> {
   }
 }
 
-Future<void> _pump(WidgetTester tester, Size screen) async {
+Future<void> _pump(WidgetTester tester, Size screen, {bool always = false}) async {
   tester.view.physicalSize = screen;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
-      builder: (_, child) => Sideways(child: child!),
+      builder: (_, child) => Sideways(always: always, child: child!),
       home: const _Screen(),
     ),
   );
@@ -101,6 +101,33 @@ void main() {
     await tester.pump();
     expect(_turns(tester), 0);
     tester.view.physicalSize = const Size(390, 844);
+    await tester.pump();
+    expect(_turns(tester), 1);
+    expect(find.text('0 taps, 844x390'), findsOneWidget);
+  });
+
+  testWidgets('opened from the Home Screen, upright: always turned, as the native apps', (tester) async {
+    await _pump(tester, const Size(390, 844), always: true);
+    expect(_turns(tester), 1);
+    expect(find.text('0 taps, 844x390'), findsOneWidget);
+    await tester.tap(find.byType(TextButton));
+    await tester.pump();
+    expect(find.text('1 taps, 844x390'), findsOneWidget);
+  });
+
+  testWidgets('opened from the Home Screen, on its side: landscape already, nothing to turn', (tester) async {
+    await _pump(tester, const Size(844, 390), always: true);
+    expect(_turns(tester), 0);
+  });
+
+  testWidgets('the keyboard up, the phone shows it upright: the app too, while it is', (tester) async {
+    await _pump(tester, const Size(390, 844), always: true);
+    expect(_turns(tester), 1);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    expect(_turns(tester), 0);
+    expect(find.text('0 taps, 390x844'), findsOneWidget);
+    tester.view.resetViewInsets();
     await tester.pump();
     expect(_turns(tester), 1);
     expect(find.text('0 taps, 844x390'), findsOneWidget);

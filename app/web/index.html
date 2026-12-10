@@ -9,7 +9,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Capy TV">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- Opaque, the page below it: drawn turned (see Sideways), the app's left edge is the phone's top -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <title>Capy TV</title>
   <link rel="manifest" href="manifest.json?v={{CAPY_WEB_BUILD}}">
   <link rel="icon" type="image/png" href="favicon.png?v={{CAPY_WEB_BUILD}}">
@@ -23,6 +24,17 @@
   -->
   <script>
     window.capyDirs = {"canvaskit":null,"assets":null,"movi":"movi/"};
+    // The worker that stretches the sync password (Argon2), seconds of work that would freeze the
+    // page: tool/build_web.ps1 compiles it; where it is missing the page does the work itself.
+    window.capyArgon2Worker = 'argon2_worker.js?v={{CAPY_WEB_BUILD}}';
+  </script>
+  <script>
+    // A phone or a tablet: Flutter draws every frame in JavaScript there, on the page's own thread.
+    // At two pixels per point rather than three it draws 56 % fewer, which those screens hardly
+    // show. Before Flutter starts, which reads the ratio to size what it draws.
+    if (window.devicePixelRatio > 2 && matchMedia('(pointer: coarse)').matches) {
+      Object.defineProperty(window, 'devicePixelRatio', { get: () => 2, configurable: true });
+    }
   </script>
   <!--
     The movi-player element (WebCodecs + FFmpeg-WASM) is what plays a stream in a browser:

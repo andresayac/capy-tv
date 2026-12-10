@@ -86,6 +86,27 @@ opened from the Home Screen icon the app fills the screen. iPad, Android and
 computers use the browser's own full screen, and leaving it with Esc or the
 browser's gesture updates the player's button.
 
+### Always landscape once installed
+
+Opened from the Home Screen on a phone or a tablet, the app is always landscape,
+as the native apps are. Android's browsers follow the manifest's
+`"orientation": "landscape"`. Safari ignores it, so on an iPhone or an iPad held
+upright the whole app is drawn turned a quarter clockwise, as in the player's
+own full screen; while the keyboard is up (adding a list, a search, signing in)
+it is drawn upright, as the keyboard is. The status bar is opaque, so the turned
+app's left edge is never under it. In a browser tab the app keeps the
+orientation the phone has.
+
+### Phones and tablets in a browser
+
+Flutter draws there in JavaScript, every frame on the page's own thread
+(WebAssembly does not run on iPhones yet), far slower than the native apps. On a
+touch screen the app draws at two pixels per point rather than three (56 % fewer
+pixels on a 3x iPhone), keeps its backdrops still, and keeps and fetches fewer
+images at once. The sync password (Argon2id, about 5 s on a desktop) is
+stretched in a worker, `argon2_worker.js`, which `build_web.ps1` compiles; a
+build without it stretches it on the page, more slowly to the eye.
+
 Installation does not imply offline playback: there is no offline cache of
 channels, films or the application shell. A service worker is not needed for
 this iPhone installation flow. Flutter's generated legacy worker removes older
