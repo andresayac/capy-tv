@@ -1,9 +1,10 @@
 {
   "name": "Capy TV",
   "short_name": "Capy TV",
-  "start_url": ".",
-  "display": "fullscreen",
-  "display_override": ["fullscreen", "standalone", "minimal-ui"],
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
   "orientation": "any",
   "background_color": "#0B0B0F",
   "theme_color": "#0B0B0F",
