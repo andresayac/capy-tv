@@ -153,6 +153,11 @@ class ScheduledRecordings extends ChangeNotifier {
   var _items = <ScheduledRecording>[];
   Future<void>? _loading;
 
+  /// What time it is, for which finished ones are a week old. The tests give their own: their
+  /// recordings are on fixed dates, which the real clock leaves behind.
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
+
   /// By start time.
   List<ScheduledRecording> get items => List.unmodifiable(_items);
 
@@ -184,7 +189,7 @@ class ScheduledRecordings extends ChangeNotifier {
         }
       }
     }
-    final old = DateTime.now().subtract(_keep);
+    final old = clock().subtract(_keep);
     _items = list.where((r) => r.pending || r.end.isAfter(old)).toList()..sort((a, b) => a.start.compareTo(b.start));
   }
 

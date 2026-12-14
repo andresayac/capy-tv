@@ -170,6 +170,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     store.reset();
+    store.clock = () => now; // the store's week goes by the same clock as the scheduler
     dir = Directory.systemTemp.createTempSync('schedule');
     now = DateTime(2026, 11, 7, 20);
     recorders = [];
