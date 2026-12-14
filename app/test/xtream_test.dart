@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/source.dart';
 import 'package:iptv_player/data/xtream.dart';
+import 'package:iptv_player/data/xtream_paths.dart';
 
 import 'support/stalled_body.dart';
 
@@ -1299,5 +1300,37 @@ void main() {
       );
       await expectLater(s.login(), throwsA(isA<SourceException>().having((e) => e.error, 'error', error)));
     }
+  });
+
+  group('liveTsOf', () {
+    test("a panel's HLS channel: the same address, as its .ts", () {
+      expect(
+        liveTsOf('http://panel.test:8080/live/demo/secret/42.m3u8'),
+        'http://panel.test:8080/live/demo/secret/42.ts',
+      );
+      expect(
+        liveTsOf('https://panel.test/live/demo/secret/42.M3U8?token=a.m3u8'),
+        'https://panel.test/live/demo/secret/42.ts?token=a.m3u8',
+      );
+    });
+
+    test('a password with escapes stays as it was written', () {
+      expect(
+        liveTsOf('http://panel.test/live/demo/p%40ss%2F1/42.m3u8'),
+        'http://panel.test/live/demo/p%40ss%2F1/42.ts',
+      );
+    });
+
+    test('anything else has none', () {
+      for (final url in [
+        'http://panel.test/live/demo/secret/42.ts',
+        'http://panel.test/movie/demo/secret/42.m3u8',
+        'http://panel.test/demo/secret/42',
+        'http://cdn.test/channel/index.m3u8',
+        'not a url',
+      ]) {
+        expect(liveTsOf(url), isNull, reason: url);
+      }
+    });
   });
 }

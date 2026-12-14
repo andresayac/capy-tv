@@ -15,6 +15,11 @@
 // movi reads the file with fetch, so the file must be readable with CORS: the address given is
 // the video proxy's (see app_url.dart). If movi cannot open it at all, the same file is given to
 // the <video> instead, as the app did before.
+//
+// A live channel goes to movi too when the <video> gives it sound and no picture: MPEG-2, a channel
+// captured off the air, which no browser decodes and hls.js leaves out. The player screen asks for
+// it with [moviLiveMedia]: movi reads the channel's endless .ts and decodes the picture itself, in
+// software. If movi cannot open it, the <video> plays the HLS again, sound only, as before.
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
@@ -51,6 +56,22 @@ bool playsFilesItself(Player player) {
 /// it reads the file's head and probes it first, which through a proxy took up to half a minute.
 const moviStartTimeout = Duration(seconds: 45);
 
+/// The extra of a [Media] that movi should play as a live channel: the channel's HLS address,
+/// which the <video> plays again if movi cannot.
+const _liveExtra = 'capyMoviLive';
+
+/// What plays the live channel at [ts] (its endless .ts, readable with CORS) in movi rather than
+/// in the <video>, which plays [hls] instead if movi cannot open it.
+Media moviLiveMedia({required String ts, required String hls, Map<String, String>? headers}) =>
+    Media(ts, httpHeaders: headers, extras: {_liveExtra: hls});
+
+/// Whether [player] plays a live channel in movi, as [moviLiveMedia] asked: false once it went
+/// back to the <video>.
+bool playsLiveInMovi(Player player) {
+  final p = player.platform;
+  return p is CapyWebPlayer && p.moviActive.value && p._liveHls != null;
+}
+
 /// The picture of [player]: movi's container while it plays a file, [video] otherwise.
 /// [fit] is the app's picture fit ("contain", "cover", "fill", or a shape such as "16:9", whose
 /// ratio is [aspect]).
@@ -66,19 +87,33 @@ class MoviPicture extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = player.platform;
     if (p is! CapyWebPlayer) return video;
-    return ValueListenableBuilder<bool>(
-      valueListenable: p.moviActive,
-      builder: (context, movi, _) {
-        if (!movi) return video;
-        // A shape of its own: the box takes it, and the picture fills the box
-        final shaped = aspect != null;
-        p.setFit(shaped ? 'fill' : (fit == 'cover' || fit == 'fill' ? fit : 'contain'));
-        Widget view = HtmlElementView(viewType: p.viewType);
-        if (shaped) {
-          view = Center(
-            child: AspectRatio(aspectRatio: aspect!, child: view),
-          );
-        }
+    return ListenableBuilder(
+      listenable: Listenable.merge([p.moviActive, p.displayAspect]),
+      builder: (context, _) {
+        if (!p.moviActive.value) return video;
+        // A shape of its own (the app's setting), else the picture's where its pixels are not
+        // square (a TV channel's 16:9 as 720×480), which movi would show squeezed: the box takes
+        // it, and the picture fills the box
+        final shape = aspect ?? (fit == 'contain' ? p.displayAspect.value : null);
+        p.setFit(shape != null ? 'fill' : (fit == 'cover' || fit == 'fill' ? fit : 'contain'));
+        final element = HtmlElementView(viewType: p.viewType);
+        // The same widgets whatever the shape: others would make a new platform view, and the
+        // <movi-player> taken out of the page with the old one ends its player
+        final view = LayoutBuilder(
+          builder: (context, box) {
+            var w = box.maxWidth, h = box.maxHeight;
+            if (shape != null && shape > 0 && w.isFinite && h.isFinite && w > 0 && h > 0) {
+              if (w / h > shape) {
+                w = h * shape;
+              } else {
+                h = w / shape;
+              }
+            }
+            return Center(
+              child: SizedBox(width: w, height: h, child: element),
+            );
+          },
+        );
         // Text subtitles in the app's own style and place, as over its Video elsewhere: movi's
         // text comes through the player (see capy-movi.js, watchSubtitles)
         final subtitles = switch (video) {
@@ -147,10 +182,12 @@ class CapyWebPlayer extends PlatformPlayer {
 
   // What was asked of the one playing now
   Media? _media;
+  String? _liveHls; // a live channel in movi (see moviLiveMedia): its HLS, for the <video>
   var _session = 0;
   var _wantPlay = true;
   var _started = false; // movi showed a picture or moved on: its errors are the app's then
   var _fellBack = false; // movi could not open it, the <video> has it
+  var _replays = 0; // plays the <video> was asked again, its first called off (see _forwardVideo)
   var _prefsApplied = false;
   var _moviState = 'idle'; // movi's own word for where it is, from its last event
 
@@ -166,6 +203,10 @@ class CapyWebPlayer extends PlatformPlayer {
 
   /// What the decode guard last said: why the hardware was left for software, '' while it holds.
   final decoderNote = ValueNotifier<String>('');
+
+  /// The picture's own shape (width over height) where its pixels are not square, as an MPEG-2
+  /// stream says; null otherwise. movi draws pixels square: [MoviPicture] gives it this shape.
+  final displayAspect = ValueNotifier<double?>(null);
 
   // -------------------------------------------------------------------------------------------
   // Preferences, from the app's settings (see props_web.dart)
@@ -230,8 +271,9 @@ class CapyWebPlayer extends PlatformPlayer {
   }
 
   /// A file movi should read: anything but an HLS or DASH manifest, which the browser's player
-  /// streams (and which movi was not measured on), or an Xtream live channel: a .ts that never
-  /// ends, which movi cannot read (it reads a file by its length and ranges).
+  /// streams (and which movi was not measured on), or an Xtream live channel. Those stay with the
+  /// <video> unless the player screen asks for movi (see [moviLiveMedia]): the browser's own
+  /// player starts a channel sooner and decodes it with less of the device.
   static bool _isFile(String uri) {
     final path = (Uri.tryParse(uri)?.path ?? uri).toLowerCase();
     // Through the proxy the stream's own address is in its query
@@ -252,15 +294,18 @@ class CapyWebPlayer extends PlatformPlayer {
     };
     _media = media;
     _wantPlay = play;
+    _replays = 0;
     _started = false;
     _fellBack = false;
     _prefsApplied = false;
     decoderNote.value = '';
     if (media == null) return stop();
+    final live = media.extras?[_liveExtra];
+    _liveHls = live is String && live.isNotEmpty ? live : null;
 
-    final host = _isFile(media.uri) ? await _ensureHost() : null;
+    final host = _liveHls != null || _isFile(media.uri) ? await _ensureHost() : null;
     if (session != _session || _disposed) return;
-    if (host == null) return _openVideo(media, play: play);
+    if (host == null) return _openVideo(_videoMedia(media), play: play);
 
     // movi: the <video> lets go first, and nothing it says from now on counts
     moviActive.value = true;
@@ -279,8 +324,17 @@ class CapyWebPlayer extends PlatformPlayer {
       );
     } on Object catch (e) {
       debugPrint('movi: open failed ($e); trying <video>');
-      return _openVideo(media, play: play);
+      return _openVideo(_videoMedia(media), play: play);
     }
+  }
+
+  /// What the <video> plays in movi's place: the same file, or a live channel's HLS. From then on
+  /// the channel is not movi's.
+  Media _videoMedia(Media media) {
+    final hls = _liveHls;
+    if (hls == null) return media;
+    _liveHls = null;
+    return Media(hls, httpHeaders: media.httpHeaders);
   }
 
   Future<void> _openVideo(Media media, {required bool play}) async {
@@ -294,6 +348,7 @@ class CapyWebPlayer extends PlatformPlayer {
 
   /// Back to nothing, as media_kit's players do on opening, with what carries over.
   void _reset(Playlist playlist) {
+    displayAspect.value = null;
     state = PlayerState().copyWith(
       volume: _volume,
       rate: _rate,
@@ -353,12 +408,19 @@ class CapyWebPlayer extends PlatformPlayer {
       if (!_started && !_fellBack && media != null) {
         _fellBack = true;
         debugPrint('movi: could not open the file ($message); trying <video>');
-        unawaited(_openVideo(media, play: _wantPlay));
+        unawaited(_openVideo(_videoMedia(media), play: _wantPlay));
         return;
       }
       _setBuffering(false);
       _setPlaying(false);
       _add(errorController, message);
+      // A live channel does not end: movi says so when the connection dropped or the provider
+      // stopped sending. Said as an end, the player screen opens it again at once, as it does
+      // for mpv, instead of waiting for the picture to count as frozen
+      if (_liveHls != null && !state.completed) {
+        state = state.copyWith(completed: true);
+        _add(completedController, true);
+      }
       return;
     }
 
@@ -367,13 +429,25 @@ class CapyWebPlayer extends PlatformPlayer {
     // A new element with nothing read yet reports a zero time: not where the film is
     final loaded = s != 'idle' && s != 'loading';
     final w = (d['w'] as num?)?.toInt() ?? 0, h = (d['h'] as num?)?.toInt() ?? 0;
+    final dar = (d['dar'] as num?)?.toDouble() ?? 0;
     if (w > 0 && h > 0 && (w != state.width || h != state.height)) {
       state = state.copyWith(width: w, height: h);
       _add(widthController, w);
       _add(heightController, h);
-      final params = VideoParams(w: w, h: h, dw: w, dh: h, aspect: w / h);
-      state = state.copyWith(videoParams: params);
-      _add(videoParamsController, params);
+    }
+    if (w > 0 && h > 0) {
+      // Its shape where its pixels are not square (a TV channel's 16:9 sent as 720×480), which
+      // movi draws square: the size it is shown at, as mpv gives it (dwidth)
+      final shape = dar > 0 ? dar : w / h;
+      final dw = (h * shape).round();
+      final was = state.videoParams;
+      if (was.w != w || was.h != h || was.dw != dw) {
+        final params = VideoParams(w: w, h: h, dw: dw, dh: h, aspect: shape);
+        state = state.copyWith(videoParams: params);
+        _add(videoParamsController, params);
+      }
+      final own = dar > 0 ? dar : null;
+      if (displayAspect.value != own) displayAspect.value = own;
     }
     final duration = _secs(d['duration']);
     if (duration > Duration.zero && duration != state.duration) {
@@ -559,8 +633,31 @@ class CapyWebPlayer extends PlatformPlayer {
     on(s.height, heightController);
     on(s.subtitle, subtitleController);
     on(s.log, logController);
-    on(s.error, errorController);
+    _subs.add(
+      s.error.listen((message) {
+        if (moviActive.value || _disposed) return;
+        // A play() the browser called off: media_kit's Video takes the <video>'s view out of the
+        // page while the new stream's size is unknown and puts it back once known, and a play()
+        // under way when it went is called off. Not the stream's fault: it is asked again once
+        // the view is back, while the viewer still wants it to play. Taken for an error, the
+        // channel showed "not playing" now and then on zapping, more often after movi had it
+        if (_interrupted.hasMatch(message)) {
+          if (_wantPlay && _replays++ < 3) {
+            final session = _session;
+            Future<void>.delayed(const Duration(milliseconds: 300), () {
+              if (session == _session && !_disposed && !moviActive.value && _wantPlay) unawaited(_video.play());
+            });
+          }
+          return;
+        }
+        state = _video.state;
+        _add(errorController, message);
+      }),
+    );
   }
+
+  /// What a browser says of a play() it called off (Chrome, Firefox, Safari): an AbortError.
+  static final _interrupted = RegExp('interrupted|aborted', caseSensitive: false);
 
   // -------------------------------------------------------------------------------------------
   // Controls
@@ -648,6 +745,7 @@ class CapyWebPlayer extends PlatformPlayer {
   Future<void> stop() async {
     _session++;
     _media = null;
+    _liveHls = null;
     if (moviActive.value) {
       _call('close');
       _reset(const Playlist([]));
@@ -675,8 +773,8 @@ class CapyWebPlayer extends PlatformPlayer {
     } on Object {
       // Already let go
     }
-    // moviActive and decoderNote are left to the garbage collector: the player screen's picture
-    // may still listen while its route animates away
+    // moviActive, decoderNote and displayAspect are left to the garbage collector: the player
+    // screen's picture may still listen while its route animates away
     await super.dispose();
   }
 

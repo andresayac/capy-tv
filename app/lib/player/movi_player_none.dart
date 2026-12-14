@@ -12,6 +12,13 @@ bool playsFilesItself(Player player) => false;
 /// Unused here: mpv starts files as fast as streams.
 const moviStartTimeout = Duration(seconds: 45);
 
+/// Unused here: mpv decodes every channel's picture itself.
+Media moviLiveMedia({required String ts, required String hls, Map<String, String>? headers}) =>
+    Media(hls, httpHeaders: headers);
+
+/// Never: mpv plays everything.
+bool playsLiveInMovi(Player player) => false;
+
 /// The picture: media_kit's Video widget, [video], as it is.
 class MoviPicture extends StatelessWidget {
   const MoviPicture({super.key, required this.player, required this.video, required this.fit, this.aspect});

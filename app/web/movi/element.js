@@ -176,16 +176,21 @@ function u(A2, t2) {
       for (const n2 of f) try {
         Object.defineProperty(A3, n2, { configurable: true, writable: true, value: (...A4) => {
           let v2 = A4;
-          if ("addEventListener" !== n2 && "removeEventListener" !== n2 || "timeupdate" !== v2[0] || !v2[1] || "function" != typeof v2[1] && "object" != typeof v2[1] || (v2 = [v2[0], E2(v2[1]), ...v2.slice(2)]), ("play" === n2 || "pause" === n2) && t4._revertsThisGesture?.("pause" === n2)) return "play" === n2 ? Promise.resolve() : void 0;
-          if ("load" === n2) {
-            const A5 = g(t4).join("\n");
-            if (A5 === d3) return;
-            d3 = A5;
-          }
-          return j2[n2]?.apply(t4, v2);
+          return "addEventListener" !== n2 && "removeEventListener" !== n2 || "timeupdate" !== v2[0] || !v2[1] || "function" != typeof v2[1] && "object" != typeof v2[1] || (v2 = [v2[0], E2(v2[1]), ...v2.slice(2)]), "play" !== n2 && "pause" !== n2 || !t4._revertsThisGesture?.("pause" === n2) ? j2[n2]?.apply(t4, v2) : "play" === n2 ? Promise.resolve() : void 0;
         } });
       } catch {
       }
+      t4._pageLoadGuard = () => {
+        const A4 = g(t4).join("\n");
+        if (A4 !== d3) return d3 = A4, false;
+        const s4 = t4.player?.getState?.();
+        return !(!s4 || "idle" === s4 || "loading" === s4 || "error" === s4 || (n.info(v, "Page asked to load() the film already loaded; the player keeps its buffer"), setTimeout(() => {
+          for (const A5 of ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"]) try {
+            t4.dispatchEvent(new Event(A5));
+          } catch {
+          }
+        }, 0), 0));
+      };
       const h2 = A3.setAttribute;
       try {
         Object.defineProperty(A3, "setAttribute", { configurable: true, writable: true, value: (t5, n2) => {
@@ -227,7 +232,29 @@ function u(A2, t2) {
     }
   }
   return function(A3, t3) {
-    A3.closest?.(E) && (t3.style.width || (t3.style.width = "100%"), t3.style.height || (t3.style.height = "100%"));
+    A3.closest?.(E) && (t3.style.width || (t3.style.width = "100%"), t3.style.height || function(A4) {
+      const t4 = A4.parentElement;
+      if (!t4) return false;
+      const n2 = A4.style.display, v2 = A4.style.aspectRatio;
+      try {
+        A4.style.display = "none";
+        const v3 = t4.getBoundingClientRect().height;
+        if (A4.style.display = n2, v3 > 1) return false;
+        A4.style.aspectRatio = "1 / 1";
+        const s3 = A4.getBoundingClientRect().height;
+        A4.style.aspectRatio = "4 / 1";
+        const b2 = A4.getBoundingClientRect().height;
+        return s3 > 0 && Math.abs(s3 - b2) <= 1;
+      } catch {
+        return false;
+      } finally {
+        A4.style.display = n2, A4.style.aspectRatio = v2;
+      }
+    }(t3) || (t3.style.height = "100%"));
+  }(A2, s2), function(A3, t3) {
+    A3.closest?.(E) && t3.addEventListener("keydown", (A4) => {
+      A4.defaultPrevented && A4.stopPropagation();
+    });
   }(A2, s2), function() {
     if (document.getElementById(F)) return;
     const A3 = ".video-js:has(> movi-player)", t3 = ".plyr:has(movi-player)", n2 = ".jwplayer:has(movi-player)", v2 = document.createElement("style");
@@ -49163,9 +49190,12 @@ class HttpSource {
   fullyBuffered = false;
   rangeUnsupported = false;
   linearMode = false;
+  unbounded = false;
+  rangeRetryTally = 0;
   onLinearMode = null;
   readMax = 0;
   recentReads = [];
+  readsServed = 0;
   consecutiveForceRestarts = 0;
   lastForceRestartTime = 0;
   MAX_FORCE_RESTARTS = 3;
@@ -49200,7 +49230,20 @@ class HttpSource {
   setMaxBufferSize(A2) {
     if (A2 > 0 && (this.maxBufferSizeMB = A2, this.size > 0)) {
       const t2 = 1024 * A2 * 1024, n2 = this.size <= t2 ? this.size : Math.floor(0.08 * this.size);
-      this.resizeBuffer(n2);
+      if (Math.max(nA, Math.min(t2, n2)) === this.bufferSize) return;
+      if (!(this.atomicIsStreaming() || this.atomicGetWritePos() > 0 || this.fullyBuffered)) return void this.resizeBuffer(n2);
+      this.restartWithBufferSize(n2);
+    }
+  }
+  async restartWithBufferSize(A2) {
+    const t2 = Math.max(0, Math.min(this.consumedUpTo(), this.size));
+    if (await this.stopStream(), !this.closed) {
+      if (this.fullyBuffered = false, this.resizeBuffer(A2), this._netSuspended) return this.atomicSetBufferStart(t2), this.atomicSetWritePos(0), void (this.maxBufferedEnd = t2);
+      try {
+        await this.startStream(t2);
+      } catch (A3) {
+        n.warn(eA, "Restart after buffer resize failed", A3);
+      }
     }
   }
   setOnLinearMode(A2) {
@@ -49208,6 +49251,9 @@ class HttpSource {
   }
   isLinearMode() {
     return this.linearMode;
+  }
+  isEndless() {
+    return this.unbounded;
   }
   isRangeUnsupported() {
     return this.rangeUnsupported;
@@ -49291,8 +49337,10 @@ class HttpSource {
           if (n2) return parseInt(n2, 10);
           const v2 = await this.resolveSizeViaRange();
           if (null !== v2) return v2;
+          if (this.unbounded) return 0;
           const s2 = await this.resolveSizeViaPlainGet();
           if (null !== s2) return s2;
+          if (this.unbounded) return 0;
           A2 = new Error("Content-Length missing");
         } else {
           if (404 === t3.status) throw new Error("Video not found.");
@@ -49335,7 +49383,7 @@ class HttpSource {
       if (A3) return parseInt(A3[1], 10);
     }
     const n2 = A2.headers.get("Content-Length");
-    return 200 === A2.status && n2 ? parseInt(n2, 10) : null;
+    return 200 === A2.status && n2 ? parseInt(n2, 10) : (200 !== A2.status || t2 || (this.unbounded = true), null);
   }
   async resolveSizeViaPlainGet() {
     let A2;
@@ -49353,7 +49401,7 @@ class HttpSource {
       const A3 = /\/\s*(\d+)\s*$/.exec(n2);
       if (A3) return parseInt(A3[1], 10);
     }
-    return null;
+    return 200 !== A2.status || n2 || (this.unbounded = true), null;
   }
   contentType = "";
   getContentType() {
@@ -49386,7 +49434,7 @@ class HttpSource {
   async getSize() {
     if (this.size >= 0) return this.size;
     try {
-      this.size = await this.resolveSize(), n.debug(eA, `File size: ${this.size} bytes`);
+      if (this.size = await this.resolveSize(), n.debug(eA, `File size: ${this.size} bytes`), this.unbounded) return this.resizeBuffer(33554432), n.info(eA, `Buffer: ${(this.bufferSize / 1024 / 1024).toFixed(1)}MB sliding window for a stream with no end`), this.size;
       const A2 = 1024 * this.maxBufferSizeMB * 1024, t2 = this.size <= A2, v2 = t2 ? this.size : Math.floor(0.08 * this.size);
       return this.resizeBuffer(v2), n.info(eA, `Buffer: ${(this.bufferSize / 1024 / 1024).toFixed(1)}MB ${t2 ? "(full file cache)" : "(8% sliding window)"} for ${(this.size / 1024 / 1024).toFixed(1)}MB file`), this.size;
     } catch (A2) {
@@ -49467,102 +49515,103 @@ class HttpSource {
   }
   async readStreamBackground(A2) {
     const t2 = this.streamGeneration;
-    let v2 = 0, s2 = false, b2 = 0, j2 = 0, l2 = A2, f2 = false, u2 = null;
-    const E2 = () => {
-      if (!u2) return;
-      const A3 = u2;
-      u2 = null, A3.response.then((A4) => A4.body?.cancel()).catch(() => {
+    let v2 = 0, s2 = false, b2 = 0, j2 = A2, l2 = false, f2 = null;
+    const u2 = () => {
+      if (!f2) return;
+      const A3 = f2;
+      f2 = null, A3.response.then((A4) => A4.body?.cancel()).catch(() => {
       });
-    }, d2 = (A3, t3) => {
+    }, E2 = (A3, t3) => {
       const n2 = this.size > 0 && this.bufferSize >= this.size ? this.size : Math.floor(Math.min(vA, 0.9 * this.bufferSize)), v3 = Math.min(n2, t3 ? 8388608 : this.firstRangeBytes);
       return this.size > 0 ? Math.min(A3 + v3 - 1, this.size - 1) : A3 + v3 - 1;
     };
     for (; this.atomicIsStreaming() && this.streamGeneration === t2 && !this.closed; ) try {
-      const c2 = this.getBuffer();
-      let h2, F2, p2;
-      if (h2 = s2 ? this.atomicGetBufferStart() + this.atomicGetWritePos() : A2, this.size > 0 && h2 >= this.size) {
+      const d2 = this.getBuffer();
+      let c2, h2, F2;
+      if (c2 = s2 ? this.atomicGetBufferStart() + this.atomicGetWritePos() : A2, this.size > 0 && c2 >= this.size) {
         n.debug(eA, "Stream reached end of requested range (EOF)"), this.atomicSetStreaming(false);
         break;
       }
-      if (u2 && u2.offset === h2 && u2.openEnded === f2) {
-        F2 = u2.rangeEnd;
-        const A3 = u2.response;
-        u2 = null, n.debug(eA, `Fetching range: ${h2}-${F2} (requested ahead)`), p2 = await A3;
-      } else E2(), F2 = d2(h2, s2), n.debug(eA, `Fetching range: ${h2}-${F2} (max ${((F2 - h2 + 1) / 1024 / 1024).toFixed(1)}MB)`), p2 = await fetch(this.url, { headers: await this.buildRequestHeaders({ offset: h2, length: F2 - h2 + 1, openEnded: f2 }), cache: "no-store", signal: this.streamSignal() });
-      const m2 = h2;
-      if (403 === p2.status && !f2) {
-        f2 = true;
+      if (f2 && f2.offset === c2 && f2.openEnded === l2) {
+        h2 = f2.rangeEnd;
+        const A3 = f2.response;
+        f2 = null, n.debug(eA, `Fetching range: ${c2}-${h2} (requested ahead)`), F2 = await A3;
+      } else u2(), h2 = E2(c2, s2), n.debug(eA, `Fetching range: ${c2}-${h2} (max ${((h2 - c2 + 1) / 1024 / 1024).toFixed(1)}MB)`), F2 = await fetch(this.url, { headers: await this.buildRequestHeaders({ offset: c2, length: h2 - c2 + 1, openEnded: l2 }), cache: "no-store", signal: this.streamSignal() });
+      const p2 = c2;
+      if (403 === F2.status && !l2) {
+        l2 = true;
         try {
-          p2.body?.cancel();
+          F2.body?.cancel();
         } catch {
         }
-        n.warn(eA, `403 for bounded range ${h2}-${F2}; retrying open-ended (bytes=${h2}-)`);
+        n.warn(eA, `403 for bounded range ${c2}-${h2}; retrying open-ended (bytes=${c2}-)`);
         continue;
       }
-      if (200 === p2.status) {
-        if (b2++, b2 <= 3) {
+      if (200 === F2.status) {
+        const t3 = this.size > 0 && this.size <= 1024 * this.maxBufferSizeMB * 1024;
+        if (this.rangeRetryTally++, (0 !== A2 || !t3 && !this.unbounded) && this.rangeRetryTally <= 3) {
           try {
-            p2.body?.cancel();
+            F2.body?.cancel();
           } catch {
           }
-          n.warn(eA, `Server returned 200 instead of 206 (attempt ${b2}/3). CDN may be caching — retrying in 1500ms...`), await new Promise((A3) => setTimeout(A3, 1500));
+          n.warn(eA, `Server returned 200 instead of 206 (attempt ${this.rangeRetryTally}/3). CDN may be caching — retrying in 1500ms...`), await new Promise((A3) => setTimeout(A3, 1500));
           continue;
         }
-        if (0 === A2) return n.warn(eA, "No Range support after 3 retries — falling back to sequential playback."), void await this.consumeNonRangeStream(p2);
+        if (0 === A2) return n.warn(eA, t3 ? "No Range support (200) — the file fits the buffer, caching it whole." : this.unbounded ? "Endless stream (200, no length) — playing it linearly as it arrives." : "No Range support after 3 retries — falling back to sequential playback."), void await this.consumeNonRangeStream(F2);
         try {
-          p2.body?.cancel();
+          F2.body?.cancel();
         } catch {
         }
-        const t3 = new Error("Server does not support range requests.");
-        throw n.error(eA, `Server returned 200 for offset ${A2}; range requests not supported.`), this.abortController?.abort(), this.atomicSetStreaming(false), this.streamError = t3, t3;
+        const v3 = new Error("Server does not support range requests.");
+        throw n.error(eA, `Server returned 200 for offset ${A2}; range requests not supported.`), this.abortController?.abort(), this.atomicSetStreaming(false), this.streamError = v3, v3;
       }
-      if (b2 = 0, (p2.ok || 206 === p2.status) && (this.fatalAttempts = 0, this.lastFatalMessage = ""), !p2.ok && 206 !== p2.status) {
-        if (p2.status >= 400 && p2.status < 500) {
-          if (416 === p2.status) {
+      if (this.rangeRetryTally = 0, (F2.ok || 206 === F2.status) && (this.fatalAttempts = 0, this.lastFatalMessage = ""), !F2.ok && 206 !== F2.status) {
+        if (F2.status >= 400 && F2.status < 500) {
+          if (416 === F2.status) {
             n.warn(eA, "Range not satisfiable, assuming EOF"), this.atomicSetStreaming(false);
             break;
           }
-          throw new Error(`HTTP ${p2.status} (Fatal)`);
+          throw new Error(`HTTP ${F2.status} (Fatal)`);
         }
-        throw new Error(`HTTP ${p2.status}`);
+        throw new Error(`HTTP ${F2.status}`);
       }
-      this.reader = p2.body.getReader();
-      const g2 = this.reader;
-      v2 = 0, j2 = 0, s2 || (this.atomicSetBufferStart(A2), this.atomicSetWritePos(0), s2 = true);
-      let k2 = 0, y2 = 0;
-      const x2 = Date.now();
-      let _2 = 0, T2 = 0;
-      for (0 === this.streamStartTime && (this.streamStartTime = x2, this.lastSpeedTime = x2); this.atomicIsStreaming(); ) {
+      this.reader = F2.body.getReader();
+      const m2 = this.reader;
+      v2 = 0, b2 = 0, s2 || (this.atomicSetBufferStart(A2), this.atomicSetWritePos(0), s2 = true);
+      let g2 = 0, k2 = 0;
+      const y2 = Date.now();
+      let x2 = 0, _2 = 0;
+      for (0 === this.streamStartTime && (this.streamStartTime = y2, this.lastSpeedTime = y2); this.atomicIsStreaming(); ) {
         const A3 = Date.now();
         await this.awaitPrefetchGate();
         const v3 = Date.now() - A3;
-        if (_2 += v3, T2 += v3, !this.atomicIsStreaming() || this.reader !== g2 || this.closed) break;
-        const { done: s3, value: b3 } = await g2.read();
+        if (x2 += v3, _2 += v3, !this.atomicIsStreaming() || this.reader !== m2 || this.closed) break;
+        const { done: s3, value: b3 } = await m2.read();
         if (s3) {
           const A4 = this.atomicGetBufferStart() + this.atomicGetWritePos();
-          this.size > 0 && A4 < this.size && k2 > 0 || this.atomicSetStreaming(false);
+          this.size > 0 && A4 < this.size && g2 > 0 || this.atomicSetStreaming(false);
           break;
         }
         if (b3) {
-          if (k2 += b3.length, !u2 && !f2 && this.size > 0 && F2 + 1 < this.size && 2 * k2 >= F2 - m2 + 1) {
-            const A5 = F2 + 1, t3 = d2(A5, true), n2 = this.streamSignal(), v5 = (async () => fetch(this.url, { headers: await this.buildRequestHeaders({ offset: A5, length: t3 - A5 + 1, openEnded: false }), cache: "no-store", signal: n2 }))();
+          if (g2 += b3.length, !f2 && !l2 && this.size > 0 && h2 + 1 < this.size && 2 * g2 >= h2 - p2 + 1) {
+            const A5 = h2 + 1, t3 = E2(A5, true), n2 = this.streamSignal(), v5 = (async () => fetch(this.url, { headers: await this.buildRequestHeaders({ offset: A5, length: t3 - A5 + 1, openEnded: false }), cache: "no-store", signal: n2 }))();
             v5.catch(() => {
-            }), u2 = { offset: A5, rangeEnd: t3, openEnded: false, response: v5 };
+            }), f2 = { offset: A5, rangeEnd: t3, openEnded: false, response: v5 };
           }
           this.totalBytesDownloaded += b3.length, this.recordDelivery(b3.length);
-          const A4 = Date.now(), v4 = (A4 - this.lastSpeedTime - _2) / 1e3;
+          const A4 = Date.now(), v4 = (A4 - this.lastSpeedTime - x2) / 1e3;
           if (v4 >= 0.5) {
             const t3 = this.totalBytesDownloaded - this.lastSpeedBytes;
-            this.currentSpeed = t3 / v4, this.lastSpeed = this.currentSpeed, this.lastSpeedBytes = this.totalBytesDownloaded, this.lastSpeedTime = A4, _2 = 0;
+            this.currentSpeed = t3 / v4, this.lastSpeed = this.currentSpeed, this.lastSpeedBytes = this.totalBytesDownloaded, this.lastSpeedTime = A4, x2 = 0;
           }
-          if (k2 - y2 > 1048576) {
-            const A5 = (Date.now() - x2 - T2) / 1e3;
-            A5 > 0 && (this.lastSpeed = k2 / A5);
-            const t3 = A5 > 0 ? k2 / 1024 / 1024 / A5 : 0;
-            n.debug(eA, `Stream progress: ${(k2 / 1024 / 1024).toFixed(2)} MB read @ ${t3.toFixed(2)} MB/s`), y2 = k2;
+          if (g2 - k2 > 1048576) {
+            const A5 = (Date.now() - y2 - _2) / 1e3;
+            A5 > 0 && (this.lastSpeed = g2 / A5);
+            const t3 = A5 > 0 ? g2 / 1024 / 1024 / A5 : 0;
+            n.debug(eA, `Stream progress: ${(g2 / 1024 / 1024).toFixed(2)} MB read @ ${t3.toFixed(2)} MB/s`), k2 = g2;
           }
           let s4 = this.atomicGetWritePos();
-          if (!(s4 + b3.length <= c2.length)) {
+          if (!(s4 + b3.length <= d2.length)) {
             n.debug(eA, "Buffer full, stopping stream"), this.atomicSetStreaming(false);
             break;
           }
@@ -49580,18 +49629,18 @@ class HttpSource {
               break;
             }
             {
-              c2.set(b3, s4), this.captureHead(this.atomicGetBufferStart() + s4, b3);
+              d2.set(b3, s4), this.captureHead(this.atomicGetBufferStart() + s4, b3);
               const A6 = s4 + b3.length;
               this.atomicSetWritePos(A6);
               const v5 = this.atomicGetBufferStart() + A6;
               v5 > this.maxBufferedEnd && (this.maxBufferedEnd = v5);
-              const j3 = this.size > 0 && this.bufferSize >= this.size, f3 = v5 - l2, u3 = Math.floor(Math.min(vA, 0.9 * this.bufferSize)), E3 = !j3 && f3 >= u3, d3 = !j3 && A6 >= 0.9 * c2.length;
-              if (E3 || d3) {
+              const l3 = this.size > 0 && this.bufferSize >= this.size, f3 = v5 - j2, u3 = Math.floor(Math.min(vA, 0.9 * this.bufferSize)), E3 = !l3 && f3 >= u3, c3 = !l3 && A6 >= 0.9 * d2.length;
+              if (E3 || c3) {
                 const s5 = this.atomicGetBufferStart(), b4 = this.consumedUpTo() - s5;
                 if (b4 > 0.25 * this.bufferSize && this.size > 0 && v5 < this.size) {
                   const t3 = Math.floor(b4);
                   if (t3 > 0 && A6 > t3) {
-                    c2.copyWithin(0, t3, A6), this.atomicSetBufferStart(s5 + t3), this.atomicSetWritePos(A6 - t3), l2 = s5 + t3, this.unlock(), n.debug(eA, `Buffer compacted: reclaimed ${(t3 / 1024 / 1024).toFixed(1)}MB`);
+                    d2.copyWithin(0, t3, A6), this.atomicSetBufferStart(s5 + t3), this.atomicSetWritePos(A6 - t3), j2 = s5 + t3, this.unlock(), n.debug(eA, `Buffer compacted: reclaimed ${(t3 / 1024 / 1024).toFixed(1)}MB`);
                     continue;
                   }
                 }
@@ -49599,15 +49648,15 @@ class HttpSource {
                   n.debug(eA, `Window full after ${(f3 / 1024 / 1024).toFixed(1)}MB — holding the stream until the reader frees a quarter of it`);
                   const A7 = Date.now();
                   let v6 = false;
-                  for (; this.atomicIsStreaming() && this.streamGeneration === t2 && this.reader === g2 && !this.closed; ) if (await new Promise((A8) => setTimeout(A8, 100)), this.consumedUpTo() - this.atomicGetBufferStart() > 0.25 * this.bufferSize) {
+                  for (; this.atomicIsStreaming() && this.streamGeneration === t2 && this.reader === m2 && !this.closed; ) if (await new Promise((A8) => setTimeout(A8, 100)), this.consumedUpTo() - this.atomicGetBufferStart() > 0.25 * this.bufferSize) {
                     v6 = true;
                     break;
                   }
                   const s6 = Date.now() - A7;
-                  if (_2 += s6, T2 += s6, v6) continue;
-                  if (this.streamGeneration !== t2 || this.reader !== g2) {
+                  if (x2 += s6, _2 += s6, v6) continue;
+                  if (this.streamGeneration !== t2 || this.reader !== m2) {
                     try {
-                      await g2.cancel();
+                      await m2.cancel();
                     } catch {
                     }
                     return;
@@ -49633,18 +49682,18 @@ class HttpSource {
       this.reader = null;
     } catch (A3) {
       if ("AbortError" === A3.name) break;
-      const t3 = A3.message || "", s3 = "TypeError" === A3.name && t3.includes("Failed to fetch"), b3 = "undefined" != typeof self && self.navigator && !self.navigator.onLine;
-      if (s3) if (b3) j2 = 0;
+      const t3 = A3.message || "", s3 = "TypeError" === A3.name && t3.includes("Failed to fetch"), j3 = "undefined" != typeof self && self.navigator && !self.navigator.onLine;
+      if (s3) if (j3) b2 = 0;
       else {
         if (await this.originRefusesUs()) {
           const A4 = new Error("Failed to fetch video resource. Check your connection or CORS settings.");
           throw n.error(eA, `CORS error accessing ${this.url} — the origin answered a no-cors probe but refuses this page`), this.atomicSetStreaming(false), this.streamError = A4, this.fatalError = A4, A4;
         }
-        if (j2++, j2 >= 3) {
+        if (b2++, b2 >= 3) {
           const A4 = new Error("Failed to fetch video resource. Check your connection or CORS settings.");
-          throw n.error(eA, `CORS error accessing ${this.url} (${j2} consecutive failures while online)`), this.atomicSetStreaming(false), this.streamError = A4, this.fatalError = A4, A4;
+          throw n.error(eA, `CORS error accessing ${this.url} (${b2} consecutive failures while online)`), this.atomicSetStreaming(false), this.streamError = A4, this.fatalError = A4, A4;
         }
-        n.warn(eA, `Fetch failed while online (${j2}/3), may be transient network issue`);
+        n.warn(eA, `Fetch failed while online (${b2}/3), may be transient network issue`);
       }
       if (A3.message && A3.message.includes("does not support range requests")) throw n.error(eA, "Range requests not supported, cannot stream this URL"), this.atomicSetStreaming(false), A3;
       const l3 = A3?.message || "";
@@ -49673,13 +49722,13 @@ class HttpSource {
         if (await new Promise((t4) => {
           let v3 = false;
           const s4 = () => {
-            v3 || (v3 = true, clearTimeout(b4), "undefined" != typeof self && self.removeEventListener("online", j3), A4?.removeEventListener("abort", l4), t4());
-          }, b4 = setTimeout(() => {
+            v3 || (v3 = true, clearTimeout(b3), "undefined" != typeof self && self.removeEventListener("online", j4), A4?.removeEventListener("abort", l4), t4());
+          }, b3 = setTimeout(() => {
             n.warn(eA, "Offline wait timeout, retrying anyway..."), s4();
-          }, 3e4), j3 = () => {
+          }, 3e4), j4 = () => {
             n.info(eA, "Network online, resuming..."), s4();
           }, l4 = () => s4();
-          "undefined" != typeof self && self.addEventListener("online", j3), A4?.addEventListener("abort", l4);
+          "undefined" != typeof self && self.addEventListener("online", j4), A4?.addEventListener("abort", l4);
         }), !this.atomicIsStreaming()) break;
         v2 = 0;
         continue;
@@ -49692,14 +49741,14 @@ class HttpSource {
       await new Promise((A4) => {
         let t4 = false;
         const s4 = () => {
-          t4 || (t4 = true, clearTimeout(b4), "undefined" != typeof self && self.removeEventListener("online", l4), u3?.removeEventListener("abort", E3), A4());
-        }, b4 = setTimeout(s4, f3), l4 = () => {
-          n.info(eA, "Online event during backoff — retrying immediately"), v2 = 0, j2 = 0, s4();
+          t4 || (t4 = true, clearTimeout(j4), "undefined" != typeof self && self.removeEventListener("online", l4), u3?.removeEventListener("abort", E3), A4());
+        }, j4 = setTimeout(s4, f3), l4 = () => {
+          n.info(eA, "Online event during backoff — retrying immediately"), v2 = 0, b2 = 0, s4();
         }, E3 = () => s4();
         "undefined" != typeof self && self.addEventListener && self.addEventListener("online", l4), u3?.addEventListener("abort", E3);
       });
     }
-    if (E2(), this.reader) {
+    if (u2(), this.reader) {
       try {
         await this.reader.cancel();
       } catch {
@@ -49739,8 +49788,19 @@ class HttpSource {
       }
       this.reader = null;
     }
+    if (this.unbounded && this.atomicIsStreaming() && !this.closed) return void this.dropLive(this.streamError ?? new Error("The live stream ended"));
     const b2 = this.atomicGetBufferStart() + this.atomicGetWritePos();
     this.size <= 0 && (this.size = b2), v2 && 0 === this.atomicGetBufferStart() && this.size > 0 && b2 >= this.size && (this.fullyBuffered = true, n.info(eA, `Entire file cached (${(this.size / 1048576).toFixed(1)}MB) — full random access.`)), this.atomicSetStreaming(false);
+  }
+  async readArrived(A2, t2) {
+    if (this.bufferEnd <= A2 && this.atomicIsStreaming() && await this.waitForData(A2, 1), this.bufferEnd <= A2) {
+      if (this.closed) throw new Error("Source closed");
+      return this.fatalError || this.dropLive(this.streamError ?? new Error("The live stream stopped sending")), new ArrayBuffer(0);
+    }
+    return this.readFromBuffer(A2, Math.min(t2, this.bufferEnd - A2));
+  }
+  dropLive(A2) {
+    this.fatalError = A2, n.warn(eA, `Live stream dropped at ${this.bufferEnd} bytes: ${A2.message}`), this.stopStream();
   }
   async writeSequential(A2, t2, n2) {
     let v2 = 0;
@@ -49777,17 +49837,20 @@ class HttpSource {
     }
   }
   async slideWindow(A2) {
-    const t2 = this.atomicGetBufferStart(), n2 = this.atomicGetWritePos(), v2 = Math.floor(this.bufferSize / 2), s2 = this.recentReads.length ? Math.min(...this.recentReads) : this.readMax, b2 = Math.max(0, Math.min(s2, this.readMax - v2)), j2 = Math.min(b2 - t2, n2);
-    if (j2 <= 0) return false;
-    let l2 = false;
+    const t2 = this.atomicGetBufferStart(), n2 = this.atomicGetWritePos(), v2 = Math.floor(this.bufferSize / 2), s2 = this.readsServed - v2;
+    let b2 = this.readMax;
+    for (const A3 of this.recentReads) A3.at > s2 && A3.offset < b2 && (b2 = A3.offset);
+    const j2 = Math.max(0, Math.min(b2, this.readMax - v2)), l2 = Math.min(j2 - t2, n2);
+    if (l2 <= 0) return false;
+    let f2 = false;
     for (let A3 = 0; A3 < 50; A3++) {
       if (this.tryLock()) {
-        l2 = true;
+        f2 = true;
         break;
       }
       await new Promise((A4) => setTimeout(A4, 1));
     }
-    return !!l2 && (A2.copyWithin(0, j2, n2), this.atomicSetBufferStart(t2 + j2), this.atomicSetWritePos(n2 - j2), this.unlock(), true);
+    return !!f2 && (A2.copyWithin(0, l2, n2), this.atomicSetBufferStart(t2 + l2), this.atomicSetWritePos(n2 - l2), this.unlock(), true);
   }
   haltStreaming() {
     this.stopStream();
@@ -49875,7 +49938,7 @@ class HttpSource {
   async read(A2, t2) {
     if (this.closed) throw new Error("Source closed");
     const v2 = this.peekMetadata(A2, t2);
-    if (v2) return this.position = A2 + t2, n.debug(eA, "Read: served from metadata LRU"), v2.buffer;
+    if (v2) return this.position = A2 + t2, this.position > this.readMax && (this.readMax = this.position), n.debug(eA, "Read: served from metadata LRU"), v2.buffer;
     const s2 = await this._readInternal(A2, t2);
     return s2.byteLength > 0 && s2.byteLength <= iA && this.cacheMetadataRead(A2, new Uint8Array(s2)), s2;
   }
@@ -49884,11 +49947,12 @@ class HttpSource {
     if (this.fullyBuffered && A2 >= this.atomicGetBufferStart() && A2 < this.bufferEnd) return this.consecutiveForceRestarts = 0, n.debug(eA, "Read: served from full-file cache"), this.readFromBuffer(A2, t2);
     if (this.headBuffer && A2 + t2 <= this.headFilled) {
       const v3 = new Uint8Array(t2);
-      return v3.set(this.headBuffer.subarray(A2, A2 + t2)), this.position = A2 + t2, n.debug(eA, "Read: served from head cache"), v3.buffer;
+      return v3.set(this.headBuffer.subarray(A2, A2 + t2)), this.position = A2 + t2, this.position > this.readMax && (this.readMax = this.position), n.debug(eA, "Read: served from head cache"), v3.buffer;
     }
     if (this.retainArmNext && (this.retainArmNext = false, this.retainFrom = A2, this.retainReleaseAt = A2 + 0.25 * this.bufferSize), this.isInBuffer(A2, t2)) return this.consecutiveForceRestarts = 0, this.consecutiveOneOffFetches = 0, this.seekHinted = false, n.debug(eA, "Read: serving from buffer"), this.readFromBuffer(A2, t2);
     if (this.rangeUnsupported) {
       if (A2 < this.atomicGetBufferStart()) throw new Error("Server does not support range requests.");
+      if (this.unbounded) return this.readArrived(A2, t2);
       if (this.linearMode && A2 + t2 > this.atomicGetBufferStart() + this.bufferSize) throw new Error("Server does not support range requests.");
       if (this.atomicIsStreaming() && await this.waitForData(A2, t2)) return this.readFromBuffer(A2, t2);
       if (this.isInBuffer(A2, t2)) return this.readFromBuffer(A2, t2);
@@ -49944,7 +50008,7 @@ class HttpSource {
     const n2 = this.getBuffer(), v2 = A2 - this.atomicGetBufferStart(), s2 = Math.min(t2, this.bufferEnd - A2), b2 = this.size > 0 && A2 < this.size && A2 + t2 > this.size;
     if ((s2 < t2 || v2 < 0) && !b2) throw new Error(`Incomplete read at ${A2}: ${Math.max(0, s2)}/${t2} bytes buffered`);
     const j2 = new Uint8Array(s2);
-    return j2.set(n2.subarray(v2, v2 + s2)), this.position = A2 + s2, this.position > this.readMax && (this.readMax = this.position), this.recentReads.push(A2), this.recentReads.length > 64 && this.recentReads.shift(), j2.buffer;
+    return j2.set(n2.subarray(v2, v2 + s2)), this.position = A2 + s2, this.position > this.readMax && (this.readMax = this.position), this.readsServed += s2, this.recentReads.push({ offset: A2, at: this.readsServed }), this.recentReads.length > 64 && this.recentReads.shift(), j2.buffer;
   }
   seek(A2) {
     return this.position = A2, this.position;
@@ -50994,19 +51058,16 @@ class Demuxer {
     if (!this.bindings) return 0;
     const A2 = this.source.getKey();
     let t2 = 1e3;
-    if (!Demuxer.isLocallyBacked(A2)) {
-      if (A2.startsWith("hls-segments:")) return n.debug(SA, "Container reports no duration; segmented source owns its own duration"), 0;
-      t2 = 3e3;
-      const v3 = await this.source.getSize().catch(() => 0);
-      if (!Number.isFinite(v3) || v3 <= 0) return n.debug(SA, "Container reports no duration and the source declares no size; skipping scan"), 0;
-      if (v3 > wA) return n.debug(SA, `Container reports no duration, but ${Math.round(v3 / 1048576)}MB is too much to scan over the network`), 0;
-    }
+    if (A2.startsWith("hls-segments:")) return n.debug(SA, "Container reports no duration; segmented source owns its own duration"), 0;
+    const v2 = await this.source.getSize().catch(() => 0);
+    if (!Number.isFinite(v2) || v2 <= 0) return n.debug(SA, "Container reports no duration and the source declares no size; skipping scan"), 0;
+    if (!Demuxer.isLocallyBacked(A2) && (t2 = 3e3, v2 > wA)) return n.debug(SA, `Container reports no duration, but ${Math.round(v2 / 1048576)}MB is too much to scan over the network`), 0;
     n.info(SA, "Container reports no duration, scanning packets...");
-    const v2 = performance.now();
+    const s2 = performance.now();
     try {
-      const A3 = await this.bindings.scanDuration(t2), s2 = Math.round(performance.now() - v2);
-      if (A3 > 0) return n.info(SA, `Recovered duration=${A3}s by scan (${s2}ms)`), A3;
-      n.warn(SA, `Duration scan found nothing usable (${s2}ms)`);
+      const A3 = await this.bindings.scanDuration(t2), v3 = Math.round(performance.now() - s2);
+      if (A3 > 0) return n.info(SA, `Recovered duration=${A3}s by scan (${v3}ms)`), A3;
+      n.warn(SA, `Duration scan found nothing usable (${v3}ms)`);
     } catch (A3) {
       n.warn(SA, `Duration scan failed: ${A3}`);
     }
@@ -51131,7 +51192,10 @@ class Demuxer {
   }
   async seek(A2, t2 = 1) {
     if (!this.bindings || !this.isOpened) throw new Error("Demuxer not opened");
-    await this.bindings.seek(A2, -1, t2);
+    this.isEndless() ? n.debug(SA, `Endless stream: carrying on from the read instead of seeking to ${A2}s`) : await this.bindings.seek(A2, -1, t2);
+  }
+  isEndless() {
+    return true === this.source.isEndless?.();
   }
   async readPacket() {
     if (!this.bindings || !this.isOpened) throw new Error("Demuxer not opened");
@@ -52376,6 +52440,7 @@ class CanvasRenderer {
   _subtitleRerenderRafId = null;
   subtitleCues = [];
   subtitleOverlay = null;
+  _hostSubtitleOwned = false;
   getSubtitleOverlay() {
     return this.subtitleOverlay;
   }
@@ -53244,6 +53309,15 @@ class CanvasRenderer {
   setSubtitleOverlay(A2) {
     this.subtitleOverlay = A2, n.debug(OA, "Subtitle overlay " + (A2 ? "set" : "cleared"));
   }
+  setHostSubtitleOwned(A2) {
+    this._hostSubtitleOwned !== A2 ? (this._hostSubtitleOwned = A2, this.activeSubtitleCue = null, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this.subtitleOverlay && (this.subtitleOverlay.innerHTML = "", A2 ? this.layoutHostSubtitleOverlay() : this.subtitleOverlay.style.display = "none")) : A2 && this.layoutHostSubtitleOverlay();
+  }
+  layoutHostSubtitleOverlay() {
+    const A2 = this.subtitleOverlay;
+    if (!A2) return;
+    const t2 = this.canvas instanceof HTMLCanvasElement ? this.canvas : null, n2 = t2?.getBoundingClientRect(), v2 = n2?.width || this.width, s2 = n2?.height || this.height, b2 = ((this.rotation ?? 0) % 360 + 360) % 360, j2 = 90 === b2 || 270 === b2, l2 = j2 ? s2 : v2, f2 = j2 ? v2 : s2;
+    A2.style.position = "absolute", A2.style.right = "auto", A2.style.bottom = "auto", A2.style.width = `${l2}px`, A2.style.height = `${f2}px`, A2.style.left = (v2 - l2) / 2 + "px", A2.style.top = (s2 - f2) / 2 + "px", A2.style.margin = "0", A2.style.padding = "0", A2.style.transformOrigin = "center center", A2.style.transform = b2 ? `rotate(${b2}deg)` : "none", A2.style.boxSizing = "border-box", A2.style.display = "block", A2.style.pointerEvents = "none";
+  }
   setSubtitleFormat(A2) {
     this.subtitleOverlay && this.subtitleOverlay.classList.toggle("movi-subtitle-format-vtt", "vtt" === A2);
   }
@@ -53333,10 +53407,10 @@ class CanvasRenderer {
     }
   }
   clearSubtitles() {
-    this.subtitleCues = [], this.activeSubtitleCue = null, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this._lastImageCueKey = "", this._lastImageDataUrl = "", this.subtitleOverlay && (this.subtitleOverlay.innerHTML = "");
+    this.subtitleCues = [], this.activeSubtitleCue = null, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this._lastImageCueKey = "", this._lastImageDataUrl = "", this.subtitleOverlay && !this._hostSubtitleOwned && (this.subtitleOverlay.innerHTML = "");
   }
   static computeSubtitleBottomPadding(A2) {
-    return !Number.isFinite(A2) || A2 <= 0 ? 24 : Math.max(Math.min(80, 0.08 * A2), 24);
+    return !Number.isFinite(A2) || A2 <= 0 ? 20 : Math.max(Math.min(70, 0.07 * A2), 20);
   }
   subtitleUserLift(A2) {
     const t2 = this.subtitleOverlay?.style?.translate;
@@ -53397,6 +53471,7 @@ class CanvasRenderer {
   }
   renderSubtitles() {
     const A2 = this.rotation % 180 != 0, t2 = A2 ? this.height : this.width, n2 = A2 ? this.width : this.height;
+    if (this._hostSubtitleOwned) return void this.layoutHostSubtitleOverlay();
     if (!this.activeSubtitleCue) return void (this.subtitleOverlay && ("" !== this._lastRenderedSubtitleKey && (this.subtitleOverlay.textContent = "", this.subtitleOverlay.innerHTML = "", this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0), this.subtitleOverlay.style.display = "none"));
     const v2 = this.activeSubtitleCue;
     if (v2.image) return this.subtitleOverlay ? void this.renderImageSubtitleInOverlay(v2) : void 0;
@@ -111099,6 +111174,7 @@ class MoviPlayer extends $ {
   })();
   config;
   source = null;
+  requestedMaxBufferSizeMB;
   cache;
   demuxer = null;
   _audioTracks = [];
@@ -111942,7 +112018,7 @@ class MoviPlayer extends $ {
       this.fileSize = await this.source.getSize();
       const s3 = this.demuxer.getBindings();
       if (s3 && (this.videoDecoder.setBindings(s3), this.audioDecoder.setBindings(s3), this.subtitleDecoder && this.subtitleDecoder.setBindings(s3)), v3 && await v3, this._destroyed) return;
-      this.config.subtitleTracks && this.config.subtitleTracks.length > 0 && (this._subtitleTracks = [...this.config.subtitleTracks], n.info(Nb, `External subtitles: ${this._subtitleTracks.length} tracks`)), this.trackManager.setTracks(this.mediaInfo.tracks), this.extractCoverArt(), await this.configureDecoders(), this.startTime = this.mediaInfo.startTime || 0, this.seekKeyframeOffset = 0, this.clock.setDuration(this.mediaInfo.duration + this.startTime), this.clock.seek(this.startTime), this._videoTailStart = Number.POSITIVE_INFINITY, this._lastVideoPacketPts = -1, this._lastAudioPacketPts = -1, this._videoPacketsSinceAudio = 0, this._soundCarryingAlone = false;
+      this.config.subtitleTracks && this.config.subtitleTracks.length > 0 && (this._subtitleTracks = [...this.config.subtitleTracks], n.info(Nb, `External subtitles: ${this._subtitleTracks.length} tracks`)), this.trackManager.setTracks(this.mediaInfo.tracks), this.extractCoverArt(), await this.configureDecoders(), this.startTime = this.mediaInfo.startTime || 0, this.seekKeyframeOffset = 0, this.clock.setDuration(this.mediaInfo.duration > 0 ? this.mediaInfo.duration + this.startTime : 0), this.clock.seek(this.startTime), this._videoTailStart = Number.POSITIVE_INFINITY, this._lastVideoPacketPts = -1, this._lastAudioPacketPts = -1, this._videoPacketsSinceAudio = 0, this._soundCarryingAlone = false;
       const b3 = this.trackManager.getActiveVideoTrack(), j2 = b3?.duration ?? 0, l2 = this.mediaInfo.duration;
       b3 && !b3.isAttachedPic && j2 > 0 && l2 > 0 && l2 - j2 > 1 && (this._videoTailStart = this.startTime + j2, n.info(Nb, `Video track ends at ${this._videoTailStart.toFixed(2)}s of a ${l2.toFixed(2)}s file — audio plays on past the last frame`)), this._audioTailStart = Number.POSITIVE_INFINITY;
       const f2 = this.trackManager.getActiveAudioTrack(), u2 = f2?.duration ?? 0;
@@ -111964,7 +112040,7 @@ class MoviPlayer extends $ {
     if ("url" === A2.type && A2.url) {
       const t2 = xA(A2.url);
       if (t2) return await t2({ url: A2.url, headers: A2.headers });
-      const n2 = this.config.cache?.maxSizeMB, v2 = new HttpSource(A2.url, A2.headers, n2);
+      const n2 = this.requestedMaxBufferSizeMB ?? this.config.cache?.maxSizeMB, v2 = new HttpSource(A2.url, A2.headers, n2);
       return v2.setOnLinearMode(() => this.emit("linearmode", void 0)), v2;
     }
     throw new Error("Invalid source configuration");
@@ -112885,6 +112961,13 @@ class MoviPlayer extends $ {
           n.debug(Nb, "EOF reached");
           break;
         }
+        if (!j4 && this.liveTimelineBreak(b4)) {
+          b4.timestamp < this.startTime && (this.startTime = b4.timestamp);
+          const A5 = b4.timestamp - this.startTime;
+          return void setTimeout(() => {
+            this.seek(A5, { suppressSpinner: true, preservePlaying: true, internal: true }).catch((A6) => n.warn(Nb, "Live timeline re-anchor failed", A6));
+          }, 0);
+        }
         if (this.trackManager.isActiveStream(b4.streamIndex)) {
           const A5 = this.trackManager.getActiveVideoTrack(), t3 = this.trackManager.getActiveAudioTrack();
           if (A5 && A5.id === b4.streamIndex) {
@@ -112975,7 +113058,7 @@ class MoviPlayer extends $ {
     } catch (A3) {
       if (v2 !== this._demuxerGeneration) return n.debug(Nb, "Demux error from a retired pipeline — ignoring", A3), void (this.demuxInFlight = false);
       n.error(Nb, "Demux error", A3);
-      const t3 = A3.message || "", s3 = /out of bounds memory access|memory access out of bounds|RuntimeError|Aborted\(\)/i.test(t3), b3 = s3 || t3.includes("Invalid packet size") || t3.includes("Invalid typed array length") || t3.includes("State may be corrupted"), j3 = /\bHTTP \d{3}\b/.test(t3) || t3.includes("Access denied") || t3.includes("Authentication required") || t3.includes("Video not found") || t3.includes("Failed to fetch video resource") || t3.includes("Stream failed after") || t3.includes("Server does not support range requests");
+      const t3 = A3.message || "", s3 = /out of bounds memory access|memory access out of bounds|RuntimeError|Aborted\(\)/i.test(t3), b3 = s3 || t3.includes("Invalid packet size") || t3.includes("Invalid typed array length") || t3.includes("State may be corrupted"), j3 = /\bHTTP \d{3}\b/.test(t3) || t3.includes("Access denied") || t3.includes("Authentication required") || t3.includes("Video not found") || t3.includes("Failed to fetch video resource") || t3.includes("Stream failed after") || t3.includes("Server does not support range requests") || null !== this.getSourceFailure();
       if (s3 && Q(), b3 || j3) return n.error(Nb, j3 ? `Fatal source error, pausing playback: ${t3}` : "Fatal demux error detected, pausing playback"), this.pause(), this.stateManager.setState("error"), void this.emit("error", j3 ? A3 instanceof Error ? A3 : new Error(t3) : new Error("Playback error: corrupt data stream"));
     } finally {
       if (this.demuxInFlight = false, this._audioBatchPending.length > 0) {
@@ -113647,7 +113730,7 @@ class MoviPlayer extends $ {
     return !(!this.videoRenderer || !this.videoRenderer.isHDRSupported) && this.videoRenderer.isHDRSupported();
   }
   setSubtitleOverlay(A2) {
-    this.videoRenderer && this.videoRenderer.setSubtitleOverlay(A2);
+    this.videoRenderer && (this.videoRenderer.setSubtitleOverlay(A2), this._customSubtitleRenderer && (this.videoRenderer.setHostSubtitleOwned(true), this._mountCustomSubtitleRenderer()));
   }
   getSubtitleReserve() {
     return this.videoRenderer?.subtitleReservePx() ?? 0;
@@ -114010,14 +114093,22 @@ class MoviPlayer extends $ {
   streamHasThumbnails() {
     return !!this.streamWrapper?.hasThumbnails?.();
   }
+  _liveLastDts = /* @__PURE__ */ new Map();
+  liveTimelineBreak(A2) {
+    if (!this.demuxer?.isEndless()) return false;
+    const t2 = A2.streamIndex;
+    if (t2 !== this.trackManager.getActiveVideoTrack()?.id && t2 !== this.trackManager.getActiveAudioTrack()?.id) return false;
+    const v2 = this._liveLastDts.get(t2);
+    return this._liveLastDts.set(t2, A2.dts), !(void 0 === v2 || A2.dts >= v2 - 1 && A2.dts <= v2 + 5 || (n.warn(Nb, `Live timeline jumped from ${v2.toFixed(3)}s to ${A2.dts.toFixed(3)}s (stream ${t2}) — starting again on the new one`), this._liveLastDts.clear(), 0));
+  }
   isLiveStream() {
-    return this.streamWrapper?.isLive?.() ?? false;
+    return !(this.streamWrapper || !this.demuxer?.isEndless()) || (this.streamWrapper?.isLive?.() ?? false);
   }
   isStreamAudioOnly() {
     return this.streamWrapper?.isAudioOnly?.() ?? false;
   }
   getLiveEdge() {
-    return this.streamWrapper?.getLiveEdge?.() ?? this.getDuration();
+    return !this.streamWrapper && this.demuxer?.isEndless() ? this.getCurrentTime() : this.streamWrapper?.getLiveEdge?.() ?? this.getDuration();
   }
   getSeekRangeStart() {
     return this.streamWrapper?.getSeekRangeStart?.() ?? 0;
@@ -114153,17 +114244,20 @@ class MoviPlayer extends $ {
     return this.videoRenderer ? this.videoRenderer.getSubtitleDelay() : 0;
   }
   setSubtitleRenderer(A2) {
-    if (this._customSubtitleRenderer !== A2 && (this._customSubtitleRenderer = A2, this._stopSubtitleRenderLoop(), this.videoRenderer?.setSubtitleCues([]), A2)) {
-      const t2 = this.videoRenderer?.getSubtitleOverlay?.() ?? null;
-      if (t2 && A2.mount) try {
-        A2.mount(t2);
-      } catch {
-      }
+    if (this._customSubtitleRenderer !== A2 && (this._customSubtitleRenderer = A2, this._stopSubtitleRenderLoop(), this.videoRenderer?.setSubtitleCues([]), this.videoRenderer?.setHostSubtitleOwned(!!A2), A2)) {
+      this._mountCustomSubtitleRenderer();
       try {
         A2.setDelay(this._subtitleDelaySec);
       } catch {
       }
       this._configureCustomSubtitleRenderer(), this._startSubtitleRenderLoop();
+    }
+  }
+  _mountCustomSubtitleRenderer() {
+    const A2 = this._customSubtitleRenderer, t2 = this.videoRenderer?.getSubtitleOverlay?.() ?? null;
+    if (A2 && t2 && A2.mount) try {
+      A2.mount(t2);
+    } catch {
     }
   }
   async _configureCustomSubtitleRenderer() {
@@ -114201,6 +114295,7 @@ class MoviPlayer extends $ {
   async prefetchActiveSubtitleStream() {
     if (this.prefetchInFlight) return;
     if (!this.demuxer || !this.videoRenderer) return;
+    if (this.demuxer.isEndless()) return;
     const A2 = this.trackManager.getActiveSubtitleTrack();
     if (!A2) return;
     if (this.prefetchedSubtitleStream === A2.id) return;
@@ -114582,7 +114677,8 @@ class MoviPlayer extends $ {
     return this.source instanceof HttpSource;
   }
   setMaxBufferSize(A2) {
-    if (!(A2 > 0 && this.source)) return;
+    if (!(A2 > 0)) return;
+    if (this.requestedMaxBufferSizeMB = A2, !this.source) return;
     const t2 = this.source;
     "function" == typeof t2.setMaxBufferSize && t2.setMaxBufferSize(A2);
   }
@@ -115475,7 +115571,7 @@ function bo(A2) {
     }
   };
 }
-const oo = "0.4.1", jo = "MoviElement", lo = { "application/vnd.apple.mpegurl": "hls", "application/x-mpegurl": "hls", "audio/mpegurl": "hls", "audio/x-mpegurl": "hls", "application/dash+xml": "dash" }, fo = ["wasm", "shaka", "dashjs", "hlsjs", "native"], uo = { play: '<path d="M8.66 4.99 L18.06 10.54 A1.7 1.7 0 0 1 18.06 13.46 L8.66 19.01 A1.7 1.7 0 0 1 6.10 17.55 L6.10 6.45 A1.7 1.7 0 0 1 8.66 4.99Z"/>', pause: '<rect x="6.4" y="4.75" width="3.8" height="14.5" rx="1.45"/><rect x="13.8" y="4.75" width="3.8" height="14.5" rx="1.45"/>', previous: '<rect x="5.25" y="5" width="2.4" height="14" rx="1.2"/><path d="M18.25 6.1v11.8a1 1 0 0 1-1.55.84l-8.85-5.9a1 1 0 0 1 0-1.68l8.85-5.9a1 1 0 0 1 1.55.84Z"/>', next: '<rect x="16.35" y="5" width="2.4" height="14" rx="1.2"/><path d="M5.75 6.1v11.8a1 1 0 0 0 1.55.84l8.85-5.9a1 1 0 0 0 0-1.68L7.3 5.26a1 1 0 0 0-1.55.84Z"/>', volume: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5Z"/>', volumeLow: '<path d="M15.15 9.05a4.2 4.2 0 0 1 0 5.9"/>', volumeHigh: '<path d="M15.15 9.05a4.2 4.2 0 0 1 0 5.9M18.15 6.15a8.25 8.25 0 0 1 0 11.7"/>', mute: '<path d="m16.2 9 5.1 5.1m0-5.1-5.1 5.1"/>', volumeFull: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5ZM15.15 9.05a4.2 4.2 0 0 1 0 5.9M18.15 6.15a8.25 8.25 0 0 1 0 11.7"/>', volumeOne: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5ZM15.15 9.05a4.2 4.2 0 0 1 0 5.9"/>', volumeMuted: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5Zm11.95-.2 5.1 5.1m0-5.1-5.1 5.1"/>', audio: '<path d="M9 17.4V6.7l10.5-2.15v10.7"/><ellipse cx="6.15" cy="18" rx="2.85" ry="2.35"/><ellipse cx="16.65" cy="15.85" rx="2.85" ry="2.35"/>', subtitles: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.75 13.25h4.5m2.5 0h3.5M6.75 16.25h3m2.5 0h5"/>', subtitlesFilled: '<path fill-rule="evenodd" d="M5.75 3.93H18.25a3.83 3.83 0 0 1 3.83 3.82V16.25a3.83 3.83 0 0 1-3.83 3.83H5.75a3.83 3.83 0 0 1-3.82-3.83V7.75a3.83 3.83 0 0 1 3.82-3.82Z M6.75 12.425H11.25a.825.825 0 0 1 0 1.65H6.75a.825.825 0 0 1 0-1.65Z M13.75 12.425H17.25a.825.825 0 0 1 0 1.65H13.75a.825.825 0 0 1 0-1.65Z M6.75 15.425H9.75a.825.825 0 0 1 0 1.65H6.75a.825.825 0 0 1 0-1.65Z M12.25 15.425H17.25a.825.825 0 0 1 0 1.65H12.25a.825.825 0 0 1 0-1.65Z"/>', subtitlesOff: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.75 13.25h4.5m2.5 0h3.5M6.75 16.25h3m2.5 0h5M4.25 3.25l15.5 17.5"/>', speed: '<path d="M4.7 18.1a9 9 0 1 1 14.6 0"/><path d="m12 12 4.65-3.35"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/>', stable: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.25 13.5v-3m3 5v-7m3 5.5v-4m3 6v-8m3 5.5v-3"/>', loop: '<path d="M17.4 5.25H8a4.75 4.75 0 0 0-4.75 4.75v.65M17 2.75l2.75 2.5L17 7.75M6.6 18.75H16A4.75 4.75 0 0 0 20.75 14v-.65M7 21.25l-2.75-2.5L7 16.25"/>', shuffle: '<path d="M3.5 6.25h2.2c4.8 0 7.05 11.5 12.6 11.5h2.2M17.35 14.6l3.15 3.15-3.15 3.15M3.5 17.75h2.2c2.05 0 3.6-2.1 5.1-4.45M14.1 8.1c1.2-1.1 2.55-1.85 4.2-1.85h2.2M17.35 3.1l3.15 3.15-3.15 3.15"/>', settings: '<path d="M4 7.25h5m3 0h8M4 16.75h8m3 0h5"/><circle cx="10.5" cy="7.25" r="1.75"/><circle cx="13.5" cy="16.75" r="1.75"/>', quality: '<rect x="2.75" y="4.25" width="18.5" height="13.5" rx="2.75"/><path d="M8.25 21h7.5M12 17.75V21"/>', qualityUp: '<rect x="2.75" y="4.25" width="18.5" height="13.5" rx="2.75"/><path d="M8.25 21h7.5M12 17.75V21m0-4.75V8m-2.5 2.5L12 8l2.5 2.5"/>', aspect: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><rect class="movi-aspect-inner" x="6" y="8" width="12" height="8" rx="1.75"/>', aspectCover: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><path d="M1.75 8.25h20.5v7.5H1.75z"/>', aspectFill: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><path d="M6.25 8v8m11.5-8v8"/>', zoom: '<circle cx="10.75" cy="10.75" r="6.75"/><path d="m15.7 15.7 4.55 4.55M10.75 7.75v6m-3-3h6"/>', pip: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><rect x="11.5" y="10.5" width="7.25" height="6.25" rx="1.5" fill="currentColor" stroke="none"/>', chevronLeft: '<path d="m14.5 5.75-6 6.25 6 6.25"/>', chevronRight: '<path d="m9.5 5.75 6 6.25-6 6.25"/>', fullscreen: '<path d="M9 3.75H5.75a2 2 0 0 0-2 2V9m11-5.25H18.25a2 2 0 0 1 2 2V9M15 20.25h3.25a2 2 0 0 0 2-2V15m-11 5.25H5.75a2 2 0 0 1-2-2V15"/>', fullscreenExit: '<path d="M9.25 3.75V8a1.25 1.25 0 0 1-1.25 1.25H3.75m16.5 0H16A1.25 1.25 0 0 1 14.75 8V3.75m0 16.5V16A1.25 1.25 0 0 1 16 14.75h4.25m-16.5 0H8A1.25 1.25 0 0 1 9.25 16v4.25"/>', more: '<circle cx="12" cy="12" r="9.25"/><circle cx="8" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1.1" fill="currentColor" stroke="none"/>', close: '<path d="m7 7 10 10M17 7 7 17"/>', crop: '<path d="M6.25 3.25v13a1.5 1.5 0 0 0 1.5 1.5h13M17.75 20.75v-13a1.5 1.5 0 0 0-1.5-1.5h-13"/>', ambient: '<circle cx="12" cy="12" r="4.25"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M2.5 12h2m15 0h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>', snapshot: '<path d="M4.75 7.25h2.5l1.4-2h6.7l1.4 2h2.5a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H4.75a2 2 0 0 1-2-2v-8.5a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.75"/>', audioOutput: '<rect x="4.25" y="2.75" width="15.5" height="18.5" rx="3"/><circle cx="12" cy="14" r="3.5"/><circle cx="12" cy="7" r="1" fill="currentColor" stroke="none"/>', timeline: '<rect x="2.75" y="4" width="5.25" height="4.25" rx="1.25"/><rect x="9.4" y="4" width="5.25" height="4.25" rx="1.25"/><rect x="16" y="4" width="5.25" height="4.25" rx="1.25"/><path d="M3 12h18M3 16h12m-12 4h17"/>', stats: '<path d="M4.5 20V15m5 5V9.5m5 10.5V12m5 8V4"/>', keyboard: '<rect x="2.25" y="5.75" width="19.5" height="12.5" rx="2.75"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6.25 14h11.5"/>', transcript: '<path d="M8 6.5h12m-12 5.5h12M8 17.5h12"/><circle cx="3.75" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="3.75" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="3.75" cy="17.5" r="1" fill="currentColor" stroke="none"/>', backToTab: '<path d="M14.75 3.75h5.5v5.5m-11 11h-5.5v-5.5m16.5-11-7 7m-9.5 9.5 7-7"/>', rotate: '<path d="M20.25 8.5A8.75 8.75 0 1 0 20 16M20.25 3.75V8.5H15.5"/>', seekBackward: '<path d="M5.9 7.15A8.4 8.4 0 1 1 3.6 12M5.9 3.85 2.4 7.15l3.5 3.3"/><text x="12" y="14.5" font-size="6.3" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="650" fill="currentColor" text-anchor="middle" stroke="none">10</text>', seekForward: '<path d="M18.1 7.15A8.4 8.4 0 1 0 20.4 12M18.1 3.85l3.5 3.3-3.5 3.3"/><text x="12" y="14.5" font-size="6.3" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="650" fill="currentColor" text-anchor="middle" stroke="none">10</text>', errorCards: { viewBox: "0 0 140 100", raw: true, body: '<rect class="movi-broken-card-back" x="22" y="10" width="94" height="66" rx="14" transform="rotate(-13 69 43)"/><rect class="movi-broken-card-front" x="28" y="25" width="100" height="66" rx="15"/><rect class="movi-broken-card-badge" x="42" y="39" width="19" height="17" rx="4.5"/><path class="movi-broken-card-mark" d="M51.5 43.2v5M51.5 51.9h.01"/>' }, emptyCards: { viewBox: "0 0 140 100", raw: true, body: '<rect class="movi-empty-card-back" x="22" y="10" width="94" height="66" rx="14" transform="rotate(-13 69 43)"/><rect class="movi-empty-card-front" x="28" y="25" width="100" height="66" rx="15"/><rect class="movi-empty-card-detail" x="42" y="39" width="19" height="17" rx="4.5"/><path class="movi-empty-card-play" d="M49 43.5v8l6.5-4-6.5-4Z"/>' }, retry: { stroke: 1.75, size: 16, body: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>' }, collapse: { stroke: 1.75, size: 16, body: '<path d="M8.5 3.5v3a2 2 0 0 1-2 2h-3M20.5 8.5h-3a2 2 0 0 1-2-2v-3M3.5 15.5h3a2 2 0 0 1 2 2v3M15.5 20.5v-3a2 2 0 0 1 2-2h3"/>' }, pipPlaceholder: { stroke: 1.4, body: '<rect x="2" y="4" width="20" height="16" rx="2"></rect><rect x="12" y="12" width="8" height="6" rx="1" fill="currentColor" stroke="none"></rect>' }, holdSpeed: { filled: true, body: '<path d="M4 5l8 7-8 7V5zm9 0l8 7-8 7V5z"/>' }, hdr: { stroke: 1.75, body: '<path d="M5 7v10M5 12h5M10 7v10M14 7h6a3 3 0 0 1 0 6h-6M17 13l3 4"></path>' }, dots: { filled: true, body: '<circle cx="12" cy="5.5" r="2.3"/><circle cx="12" cy="12" r="2.3"/><circle cx="12" cy="18.5" r="2.3"/>' }, chevronLeftBold: { stroke: 1.9, body: '<polyline points="15 18 9 12 15 6"/>' }, chevronRightBold: { stroke: 1.9, body: '<polyline points="9 18 15 12 9 6"/>' }, warning: { stroke: 2, body: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' }, closeThin: { stroke: 2.2, body: '<line x1="6" y1="6" x2="18" y2="18"/><line x1="6" y1="18" x2="18" y2="6"/>' }, search: { stroke: 1.75, size: 14, body: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>' }, chevronsLeft: { stroke: 1.75, body: '<path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/>' }, chevronsRight: { stroke: 1.75, body: '<path d="M13 17l5-5-5-5M6 17l5-5-5-5"/>' }, replay: { stroke: 1.75, body: '<path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>' }, chevronBack: { stroke: 1.75, body: '<path d="M15 18l-6-6 6-6"/>' }, chevronForward: { stroke: 1.75, body: '<path d="M9 18l6-6-6-6"/>' }, trackItem: { body: '<circle cx="12" cy="12" r="8.75"/><path d="M7.75 12h8.5"/>' }, check: { stroke: 2.1, body: '<path d="m5.25 12.25 4.15 4.15 9.35-9.35"/>' }, volumeOff: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line>' }, volumeWave: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>' }, volumeWaves: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>' }, plus: { stroke: 1.75, size: 16, body: '<path d="M12 5v14M5 12h14"/>' }, info: { stroke: 1.75, body: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>' }, unmute: { stroke: 2, body: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>' }, stopwatch: { stroke: 1.75, body: '<path d="M5.64 18.36a9 9 0 1 1 12.72 0"></path><path d="m12 12 4-4"></path>' } }, Eo = (A2, t2 = "", n2 = {}) => {
+const oo = "0.4.2", jo = "MoviElement", lo = { "application/vnd.apple.mpegurl": "hls", "application/x-mpegurl": "hls", "audio/mpegurl": "hls", "audio/x-mpegurl": "hls", "application/dash+xml": "dash" }, fo = ["wasm", "shaka", "dashjs", "hlsjs", "native"], uo = { play: '<path d="M8.66 4.99 L18.06 10.54 A1.7 1.7 0 0 1 18.06 13.46 L8.66 19.01 A1.7 1.7 0 0 1 6.10 17.55 L6.10 6.45 A1.7 1.7 0 0 1 8.66 4.99Z"/>', pause: '<rect x="6.4" y="4.75" width="3.8" height="14.5" rx="1.45"/><rect x="13.8" y="4.75" width="3.8" height="14.5" rx="1.45"/>', previous: '<rect x="5.25" y="5" width="2.4" height="14" rx="1.2"/><path d="M18.25 6.1v11.8a1 1 0 0 1-1.55.84l-8.85-5.9a1 1 0 0 1 0-1.68l8.85-5.9a1 1 0 0 1 1.55.84Z"/>', next: '<rect x="16.35" y="5" width="2.4" height="14" rx="1.2"/><path d="M5.75 6.1v11.8a1 1 0 0 0 1.55.84l8.85-5.9a1 1 0 0 0 0-1.68L7.3 5.26a1 1 0 0 0-1.55.84Z"/>', volume: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5Z"/>', volumeLow: '<path d="M15.15 9.05a4.2 4.2 0 0 1 0 5.9"/>', volumeHigh: '<path d="M15.15 9.05a4.2 4.2 0 0 1 0 5.9M18.15 6.15a8.25 8.25 0 0 1 0 11.7"/>', mute: '<path d="m16.2 9 5.1 5.1m0-5.1-5.1 5.1"/>', volumeFull: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5ZM15.15 9.05a4.2 4.2 0 0 1 0 5.9M18.15 6.15a8.25 8.25 0 0 1 0 11.7"/>', volumeOne: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5ZM15.15 9.05a4.2 4.2 0 0 1 0 5.9"/>', volumeMuted: '<path d="M4.25 9.2h3.2l4.3-3.55v12.7l-4.3-3.55h-3.2a1.5 1.5 0 0 1-1.5-1.5v-2.6a1.5 1.5 0 0 1 1.5-1.5Zm11.95-.2 5.1 5.1m0-5.1-5.1 5.1"/>', audio: '<path d="M9 17.4V6.7l10.5-2.15v10.7"/><ellipse cx="6.15" cy="18" rx="2.85" ry="2.35"/><ellipse cx="16.65" cy="15.85" rx="2.85" ry="2.35"/>', subtitles: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.75 13.25h4.5m2.5 0h3.5M6.75 16.25h3m2.5 0h5"/>', subtitlesFilled: '<path fill-rule="evenodd" d="M5.75 3.93H18.25a3.83 3.83 0 0 1 3.83 3.82V16.25a3.83 3.83 0 0 1-3.83 3.83H5.75a3.83 3.83 0 0 1-3.82-3.83V7.75a3.83 3.83 0 0 1 3.82-3.82Z M6.75 12.425H11.25a.825.825 0 0 1 0 1.65H6.75a.825.825 0 0 1 0-1.65Z M13.75 12.425H17.25a.825.825 0 0 1 0 1.65H13.75a.825.825 0 0 1 0-1.65Z M6.75 15.425H9.75a.825.825 0 0 1 0 1.65H6.75a.825.825 0 0 1 0-1.65Z M12.25 15.425H17.25a.825.825 0 0 1 0 1.65H12.25a.825.825 0 0 1 0-1.65Z"/>', subtitlesOff: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.75 13.25h4.5m2.5 0h3.5M6.75 16.25h3m2.5 0h5M4.25 3.25l15.5 17.5"/>', speed: '<path d="M4.7 18.1a9 9 0 1 1 14.6 0"/><path d="m12 12 4.65-3.35"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/>', stable: '<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3"/><path d="M6.25 13.5v-3m3 5v-7m3 5.5v-4m3 6v-8m3 5.5v-3"/>', loop: '<path d="M17.4 5.25H8a4.75 4.75 0 0 0-4.75 4.75v.65M17 2.75l2.75 2.5L17 7.75M6.6 18.75H16A4.75 4.75 0 0 0 20.75 14v-.65M7 21.25l-2.75-2.5L7 16.25"/>', shuffle: '<path d="M3.5 6.25h2.2c4.8 0 7.05 11.5 12.6 11.5h2.2M17.35 14.6l3.15 3.15-3.15 3.15M3.5 17.75h2.2c2.05 0 3.6-2.1 5.1-4.45M14.1 8.1c1.2-1.1 2.55-1.85 4.2-1.85h2.2M17.35 3.1l3.15 3.15-3.15 3.15"/>', settings: '<path d="M4 7.25h5m3 0h8M4 16.75h8m3 0h5"/><circle cx="10.5" cy="7.25" r="1.75"/><circle cx="13.5" cy="16.75" r="1.75"/>', quality: '<rect x="2.75" y="4.25" width="18.5" height="13.5" rx="2.75"/><path d="M8.25 21h7.5M12 17.75V21"/>', qualityUp: '<rect x="2.75" y="4.25" width="18.5" height="13.5" rx="2.75"/><path d="M8.25 21h7.5M12 17.75V21m0-4.75V8m-2.5 2.5L12 8l2.5 2.5"/>', aspect: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><rect class="movi-aspect-inner" x="6" y="8" width="12" height="8" rx="1.75"/>', aspectCover: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><path d="M1.75 8.25h20.5v7.5H1.75z"/>', aspectFill: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><path d="M6.25 8v8m11.5-8v8"/>', zoom: '<circle cx="10.75" cy="10.75" r="6.75"/><path d="m15.7 15.7 4.55 4.55M10.75 7.75v6m-3-3h6"/>', pip: '<rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3"/><rect x="11.5" y="10.5" width="7.25" height="6.25" rx="1.5" fill="currentColor" stroke="none"/>', chevronLeft: '<path d="m14.5 5.75-6 6.25 6 6.25"/>', chevronRight: '<path d="m9.5 5.75 6 6.25-6 6.25"/>', fullscreen: '<path d="M9 3.75H5.75a2 2 0 0 0-2 2V9m11-5.25H18.25a2 2 0 0 1 2 2V9M15 20.25h3.25a2 2 0 0 0 2-2V15m-11 5.25H5.75a2 2 0 0 1-2-2V15"/>', fullscreenExit: '<path d="M9.25 3.75V8a1.25 1.25 0 0 1-1.25 1.25H3.75m16.5 0H16A1.25 1.25 0 0 1 14.75 8V3.75m0 16.5V16A1.25 1.25 0 0 1 16 14.75h4.25m-16.5 0H8A1.25 1.25 0 0 1 9.25 16v4.25"/>', more: '<circle cx="12" cy="12" r="9.25"/><circle cx="8" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1.1" fill="currentColor" stroke="none"/>', close: '<path d="m7 7 10 10M17 7 7 17"/>', crop: '<path d="M6.25 3.25v13a1.5 1.5 0 0 0 1.5 1.5h13M17.75 20.75v-13a1.5 1.5 0 0 0-1.5-1.5h-13"/>', ambient: '<circle cx="12" cy="12" r="4.25"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M2.5 12h2m15 0h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>', snapshot: '<path d="M4.75 7.25h2.5l1.4-2h6.7l1.4 2h2.5a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H4.75a2 2 0 0 1-2-2v-8.5a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.75"/>', audioOutput: '<rect x="4.25" y="2.75" width="15.5" height="18.5" rx="3"/><circle cx="12" cy="14" r="3.5"/><circle cx="12" cy="7" r="1" fill="currentColor" stroke="none"/>', timeline: '<rect x="2.75" y="4" width="5.25" height="4.25" rx="1.25"/><rect x="9.4" y="4" width="5.25" height="4.25" rx="1.25"/><rect x="16" y="4" width="5.25" height="4.25" rx="1.25"/><path d="M3 12h18M3 16h12m-12 4h17"/>', stats: '<path d="M4.5 20V15m5 5V9.5m5 10.5V12m5 8V4"/>', keyboard: '<rect x="2.25" y="5.75" width="19.5" height="12.5" rx="2.75"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6.25 14h11.5"/>', transcript: '<path d="M8 6.5h12m-12 5.5h12M8 17.5h12"/><circle cx="3.75" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="3.75" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="3.75" cy="17.5" r="1" fill="currentColor" stroke="none"/>', backToTab: '<path d="M14.75 3.75h5.5v5.5m-11 11h-5.5v-5.5m16.5-11-7 7m-9.5 9.5 7-7"/>', rotate: '<path d="M20.25 8.5A8.75 8.75 0 1 0 20 16M20.25 3.75V8.5H15.5"/>', seekBackward: '<path d="M5.9 7.15A8.4 8.4 0 1 1 3.6 12M5.9 3.85 2.4 7.15l3.5 3.3"/><text x="12" y="14.5" font-size="6.3" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="650" fill="currentColor" text-anchor="middle" stroke="none">10</text>', seekForward: '<path d="M18.1 7.15A8.4 8.4 0 1 0 20.4 12M18.1 3.85l3.5 3.3-3.5 3.3"/><text x="12" y="14.5" font-size="6.3" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="650" fill="currentColor" text-anchor="middle" stroke="none">10</text>', errorCards: { viewBox: "0 0 140 100", raw: true, body: '<rect class="movi-broken-card-back" x="22" y="10" width="94" height="66" rx="14" transform="rotate(-13 69 43)"/><rect class="movi-broken-card-front" x="28" y="25" width="100" height="66" rx="15"/><rect class="movi-broken-card-badge" x="42" y="39" width="19" height="17" rx="4.5"/><path class="movi-broken-card-mark" d="M51.5 43.2v5M51.5 51.9h.01"/>' }, emptyCards: { viewBox: "0 0 140 100", raw: true, body: '<rect class="movi-empty-card-back" x="22" y="10" width="94" height="66" rx="14" transform="rotate(-13 69 43)"/><rect class="movi-empty-card-front" x="28" y="25" width="100" height="66" rx="15"/><rect class="movi-empty-card-detail" x="42" y="39" width="19" height="17" rx="4.5"/><path class="movi-empty-card-play" d="M49 43.5v8l6.5-4-6.5-4Z"/>' }, retry: { stroke: 1.75, size: 16, body: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>' }, collapse: { stroke: 1.75, size: 16, body: '<path d="M8.5 3.5v3a2 2 0 0 1-2 2h-3M20.5 8.5h-3a2 2 0 0 1-2-2v-3M3.5 15.5h3a2 2 0 0 1 2 2v3M15.5 20.5v-3a2 2 0 0 1 2-2h3"/>' }, pipPlaceholder: { stroke: 1.4, body: '<rect x="2" y="4" width="20" height="16" rx="2"></rect><rect x="12" y="12" width="8" height="6" rx="1" fill="currentColor" stroke="none"></rect>' }, holdSpeed: { filled: true, body: '<path d="M4 5l8 7-8 7V5zm9 0l8 7-8 7V5z"/>' }, hdr: { stroke: 1.75, body: '<path d="M5 7v10M5 12h5M10 7v10M14 7h6a3 3 0 0 1 0 6h-6M17 13l3 4"></path>' }, dots: { filled: true, body: '<circle cx="12" cy="5.5" r="2.3"/><circle cx="12" cy="12" r="2.3"/><circle cx="12" cy="18.5" r="2.3"/>' }, chevronLeftBold: { stroke: 1.9, body: '<polyline points="15 18 9 12 15 6"/>' }, chevronRightBold: { stroke: 1.9, body: '<polyline points="9 18 15 12 9 6"/>' }, warning: { stroke: 2, body: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' }, closeThin: { stroke: 2.2, body: '<line x1="6" y1="6" x2="18" y2="18"/><line x1="6" y1="18" x2="18" y2="6"/>' }, search: { stroke: 1.75, size: 14, body: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>' }, chevronsLeft: { stroke: 1.75, body: '<path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/>' }, chevronsRight: { stroke: 1.75, body: '<path d="M13 17l5-5-5-5M6 17l5-5-5-5"/>' }, replay: { stroke: 1.75, body: '<path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>' }, chevronBack: { stroke: 1.75, body: '<path d="M15 18l-6-6 6-6"/>' }, chevronForward: { stroke: 1.75, body: '<path d="M9 18l6-6-6-6"/>' }, trackItem: { body: '<circle cx="12" cy="12" r="8.75"/><path d="M7.75 12h8.5"/>' }, check: { stroke: 2.1, body: '<path d="m5.25 12.25 4.15 4.15 9.35-9.35"/>' }, volumeOff: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line>' }, volumeWave: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>' }, volumeWaves: { stroke: 1.75, body: '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>' }, plus: { stroke: 1.75, size: 16, body: '<path d="M12 5v14M5 12h14"/>' }, info: { stroke: 1.75, body: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>' }, unmute: { stroke: 2, body: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>' }, stopwatch: { stroke: 1.75, body: '<path d="M5.64 18.36a9 9 0 1 1 12.72 0"></path><path d="m12 12 4-4"></path>' } }, Eo = (A2, t2 = "", n2 = {}) => {
   const v2 = ((A3) => {
     const t3 = uo[A3];
     return "string" == typeof t3 ? { body: t3 } : t3;
@@ -116025,7 +116121,7 @@ class MoviElement extends HTMLElement {
     });
     const j2 = this.brokenIndicator.querySelector(".movi-retry-btn");
     j2?.addEventListener("click", () => {
-      this.load().catch(() => {
+      this.loadSource().catch(() => {
       });
     }), this.brokenIndicator.querySelector(".movi-error-exit-fs-btn")?.addEventListener("click", (A2) => {
       A2.stopPropagation(), this.exitFullscreen();
@@ -117366,6 +117462,14 @@ class MoviElement extends HTMLElement {
     this.addEventListener("pointerdown", (A2) => {
       const t2 = A2.composedPath()[0];
       t2 && /^(INPUT|TEXTAREA|SELECT)$/.test(t2.tagName) || document.activeElement !== this && this.focus({ preventScroll: true });
+    }, true), this.shadowRoot?.addEventListener("focusout", (A2) => {
+      const t2 = A2;
+      if (t2.relatedTarget) return;
+      const n2 = t2.target;
+      n2 && n2 !== this && (!n2.isConnected || ("function" == typeof n2.checkVisibility ? !n2.checkVisibility({ visibilityProperty: true }) : "hidden" === getComputedStyle(n2).visibility || null === n2.offsetParent)) && this.isConnected && queueMicrotask(() => {
+        const A3 = document.activeElement;
+        A3 && A3 !== document.body || this.focus({ preventScroll: true });
+      });
     }, true), this.addEventListener("keydown", (A2) => {
       if (this._noHotkeys) return;
       if (!this.player) return;
@@ -118478,7 +118582,7 @@ class MoviElement extends HTMLElement {
       const A2 = this.currentTime;
       A2 > 0 && (this._refreshCarry = { key: this._resumeKey, t: A2, playing: !this.paused && !this.ended, rate: this.playbackRate });
     }
-    this.noteSourceAssigned(), this.hasAttribute("src") && this.removeAttribute("src"), this._src = null, this._parseChildSources(), this._src && (this._resume && this.saveResumePosition(), this.stopResumeSaving(), this._resumeCheckedWithTitle = false, this.dispose(), this._parseChildSubtitleTracks(true), this._streamDemuxTried = false, this._streamEngineTried = false, this._forcedStreamTried = false, this._engineTried.clear(), this._startProbeDone = false, this._startPickConfirmed = false, this._measuredStartBps = 0, this._forcedDashRendition = null, this._hasEverPlayed = false, this._restoreRungSrc = "", this.forgetRecoveryResume(), this._persistedTracksApplied = false, this._audioRestored = false, this._subsRestored = false, this.updatePoster(), this._startCancelled = false, this._pendingPlay = false, this._playUnprompted = false, this.announceLoadStart("string" == typeof this._src ? this._src : null), this.load());
+    this.noteSourceAssigned(), this.hasAttribute("src") && this.removeAttribute("src"), this._src = null, this._parseChildSources(), this._src && (this._resume && this.saveResumePosition(), this.stopResumeSaving(), this._resumeCheckedWithTitle = false, this.dispose(), this._parseChildSubtitleTracks(true), this._streamDemuxTried = false, this._streamEngineTried = false, this._forcedStreamTried = false, this._engineTried.clear(), this._startProbeDone = false, this._startPickConfirmed = false, this._measuredStartBps = 0, this._forcedDashRendition = null, this._hasEverPlayed = false, this._restoreRungSrc = "", this.forgetRecoveryResume(), this._persistedTracksApplied = false, this._audioRestored = false, this._subsRestored = false, this.updatePoster(), this._startCancelled = false, this._pendingPlay = false, this._playUnprompted = false, this.announceLoadStart("string" == typeof this._src ? this._src : null), this.loadSource());
   }
   _parseChildSubtitleTracks(A2 = false) {
     const t2 = this.querySelectorAll('track[kind="subtitles"], track[kind="captions"], track:not([kind])');
@@ -118581,7 +118685,7 @@ class MoviElement extends HTMLElement {
       (A3?.height || 0) > (t3?.height || 0) && (this._restoreRungSrc = v2, this._restoreHealthySince = 0);
     }
     const j2 = this._videoQualities.find((A3) => A3.src === this._src)?.height;
-    n.warn(jo, `Recreating player at ${j2 ? j2 + "p" : "lowest"}, resuming at ${t2.toFixed(0)}s`), this._captureTrackSelection(), this._fullRecreateInFlight = true, this._stashDurationForRebuild(), this.updateControlsState(), this.load();
+    n.warn(jo, `Recreating player at ${j2 ? j2 + "p" : "lowest"}, resuming at ${t2.toFixed(0)}s`), this._captureTrackSelection(), this._fullRecreateInFlight = true, this._stashDurationForRebuild(), this.updateControlsState(), this.loadSource();
   }
   _fullRecreateInFlight = false;
   _carrySubtitleLang = null;
@@ -118619,7 +118723,7 @@ class MoviElement extends HTMLElement {
       this.player?.destroy();
     } catch {
     }
-    return this.player = null, this._isUnsupported = false, this.isLoading = false, this._src = t2, this.load(), true;
+    return this.player = null, this._isUnsupported = false, this.isLoading = false, this._src = t2, this.loadSource(), true;
   }
   _recreateAtLowerQuality() {
     if (this._decodeDownshifts >= MoviElement.MAX_DECODE_DOWNSHIFTS) return false;
@@ -118919,7 +119023,7 @@ class MoviElement extends HTMLElement {
     }
     this._switchPosterTimeout && clearTimeout(this._switchPosterTimeout), this._switchPosterTimeout = setTimeout(() => {
       this._switchPosterTimeout = null, this._qualitySwitchInProgress && (this._qualitySwitchInProgress = false, this._switchResumeTime = 0, this._switchResumeDuration = 0, this._startAt = this._startAtBeforeSwitch, this._hideSnapshotPoster(), this.updatePoster());
-    }, 25e3), this._forcedDashRendition = A2, this._streamDemuxNext = true, this._suppressSwReload = true, this.load().then(() => {
+    }, 25e3), this._forcedDashRendition = A2, this._streamDemuxNext = true, this._suppressSwReload = true, this.loadSource().then(() => {
       t2 || this.player?.play?.().catch(() => {
       });
     }).catch(() => {
@@ -119031,6 +119135,7 @@ class MoviElement extends HTMLElement {
     if (!A2 || "playing" !== A2.getState?.()) return;
     const t2 = A2.requiredLinkBps?.() ?? 0;
     if (!(t2 > 0)) return;
+    if (A2.nothingLeftToFetch?.()) return;
     if (A2.deviceIsBottleneck?.() && this._deliveryStalls < MoviElement.LINK_BUDGET_STALLS) return;
     if (this._linkStalls < MoviElement.LINK_BUDGET_STALLS) return;
     const v2 = "string" == typeof this._src ? this._src : "";
@@ -119039,6 +119144,7 @@ class MoviElement extends HTMLElement {
     const s2 = new AbortController();
     this._linkProbeAbort = s2, this.bestLinkBps(v2, t2, s2).then((v3) => {
       if (s2.signal.aborted || !this._smoothWarning || this._noLinkWarning) return;
+      if (A2.nothingLeftToFetch?.()) return;
       const b2 = A2.deliveryRateBps?.() ?? -1;
       n.info(jo, `Link probe: best ${v3 > 0 ? (v3 / 1e6).toFixed(1) + "Mbps" : "no reading"} for ${(t2 / 1e6).toFixed(1)}Mbps needed; arriving ${b2 > 0 ? (b2 / 1e6).toFixed(1) + "Mbps" : "unknown"} at best, ${(() => {
         const t3 = A2.sustainedDeliveryBps?.() ?? -1;
@@ -119053,8 +119159,8 @@ class MoviElement extends HTMLElement {
         if (b2 > 0 && b2 >= t2) return;
       }
       if (v3 >= t2 && !l2) return;
-      const f2 = b2 > 0 && b2 < t2 ? b2 : j2 > 0 ? j2 : v3;
-      this.announceLinkShortfall(t2, f2);
+      const f2 = b2 > 0 && b2 < t2 ? b2 : j2 > 0 && j2 < t2 ? j2 : v3 > 0 && v3 < t2 ? v3 : -1;
+      f2 > 0 && this.announceLinkShortfall(t2, f2);
     }).catch(() => {
     });
   }
@@ -126539,12 +126645,13 @@ class MoviElement extends HTMLElement {
       .movi-subtitle-overlay {
         position: absolute;
         /* How far off the bottom the caption sits. A variable rather than the
-           bare 12% it was, because 12% of a 9:16 reel is not 12% of a 16:9
+           bare 12% it was (10.5% now, moved down with the canvas path's
+           default), because 12% of a 9:16 reel is not 12% of a 16:9
            player: on a tall frame that lands the line much further up the
            picture than it does on a wide one, and a host laying out a vertical
            page has no other way to say so. Set --movi-sub-bottom on the
            element; unset, nothing changes. */
-        bottom: var(--movi-sub-bottom, 12%);
+        bottom: var(--movi-sub-bottom, 10.5%);
         left: 0;
         right: 0;
         z-index: 5;
@@ -130651,7 +130758,7 @@ class MoviElement extends HTMLElement {
         break;
       case "renderer":
         const t3 = ["canvas"].includes(v2) ? v2 : "canvas";
-        this._renderer !== t3 && (this._renderer = t3, this.isConnected && this._src && this.load());
+        this._renderer !== t3 && (this._renderer = t3, this.isConnected && this._src && this.loadSource());
         break;
       case "objectfit":
         const s2 = v2 && ["contain", "cover", "fill", "zoom", "control"].includes(v2.toLowerCase()) ? v2.toLowerCase() : "contain";
@@ -130663,10 +130770,10 @@ class MoviElement extends HTMLElement {
         break;
       }
       case "sw":
-        this._sw = "auto" === v2 || "false" === v2 ? "auto" : null !== v2 ? "software" : "auto", this.isConnected && this._src && !this._suppressSwReload && this.load();
+        this._sw = "auto" === v2 || "false" === v2 ? "auto" : null !== v2 ? "software" : "auto", this.isConnected && this._src && !this._suppressSwReload && this.loadSource();
         break;
       case "fps":
-        this._fps = v2 ? parseFloat(v2) : 0, this.isConnected && this._src && this.load();
+        this._fps = v2 ? parseFloat(v2) : 0, this.isConnected && this._src && this.loadSource();
     }
   }
   _lastCanvasW = 0;
@@ -131123,7 +131230,7 @@ class MoviElement extends HTMLElement {
         A3 && this.video && (A3.style.width = "100%", A3.style.height = "100%", A3.style.display = "block", A3.style.objectFit = "contain", this.video.replaceWith(A3), this.video = A3, this.syncVideoPipBlock(), n.info(jo, "DRM: Swapped in native stream video element"));
       }
       if (this._isUnsupported = false, this.brokenIndicator && (this.brokenIndicator.style.display = "none"), this.updateControlsState(), this.setupEventHandlers(), this.updateLoadingIndicator("loading"), this.player && this.player.setSubtitleOverlay(this.subtitleOverlay), this.player) {
-        if (this.attachFrameCallbackBridge(), await this.player.load(), this.attachFrameCallbackBridge(), !this.isConnected) {
+        if (this.attachFrameCallbackBridge(), this._bufferSize > 0 && this.player.setMaxBufferSize(this._bufferSize), await this.player.load(), this.attachFrameCallbackBridge(), !this.isConnected) {
           try {
             this.player?.destroy();
           } catch {
@@ -131142,7 +131249,7 @@ class MoviElement extends HTMLElement {
       }
       if (this.player instanceof MoviPlayer && this.player.isSoftwareDecoding() && "hardware-refused" === this.player.softwareDecodeReason() && "software" !== this._sw && "auto" !== this.getAttribute("sw") && !this._userAcceptedSoftwareFallback) {
         const A3 = this._lowerRungThan(this._src);
-        return A3 ? (n.warn(jo, `Hardware decoding not supported for this rung — stepping down to ${A3.label || A3.height + "p"} instead of failing`), this._src = A3.src, this.isLoading = false, void this.load()) : (n.warn(jo, "Hardware decoding not supported and no lower rung to fall to. Showing broken icon as per user request."), void this.handleUnsupportedVideo("Format Unsupported", "This video codec is not supported by your browser's hardware acceleration."));
+        return A3 ? (n.warn(jo, `Hardware decoding not supported for this rung — stepping down to ${A3.label || A3.height + "p"} instead of failing`), this._src = A3.src, this.isLoading = false, void this.loadSource()) : (n.warn(jo, "Hardware decoding not supported and no lower rung to fall to. Showing broken icon as per user request."), void this.handleUnsupportedVideo("Format Unsupported", "This video codec is not supported by your browser's hardware acceleration."));
       }
       if (this.updateVolume(), this.updateMuted(), this.updatePlaybackRate(), this.updateSubtitleDelay(), this.updateCanvasSize(), this.updateFitMode(), this.player) {
         this._rotate && (this.player.setVideoRotation(this._rotate), this.syncThumbnailRotation?.(this._rotate)), this.player.setHDREnabled(this._hdr), this.player.setStableAudio(this._stableVolume), this.player.setBindAV(this._bindAV), this.player.setBackgroundPlay(this._backgroundPlay), this.updateStableAudioUI(), this.updateAmbientUI(), this.updateAudioOutputMenu();
@@ -131248,8 +131355,10 @@ class MoviElement extends HTMLElement {
     if (!this.player) return;
     const A2 = (A3) => {
       if (n.info(jo, `stateChange: ${A3}`), "playing" === A3 ? (null !== this._pauseAnnounceTimer && (clearTimeout(this._pauseAnnounceTimer), this._pauseAnnounceTimer = null), this.announcePlay(), this.dispatchEvent(new Event("playing")), !this._autoplay || this._muted || this._userHasUnmuted || this.maybeFallbackToMutedAutoplay()) : "buffering" === A3 && this.dispatchEvent(new Event("waiting")), "seeking" !== A3 && "buffering" !== A3 || !this.player?.isPlaybackIntended?.() ? "playing" !== A3 && "ended" !== A3 && "error" !== A3 && "idle" !== A3 && "loading" !== A3 || this.releaseIconHold() : this.holdIconThroughSeek(), !this._fullRecreateInFlight || "ready" !== A3 && "paused" !== A3 && "playing" !== A3 && "error" !== A3 || (this._fullRecreateInFlight = false), null === this._carrySubtitleLang && null === this._carrySubtitleTrackId && null === this._carryAudioLang || "ready" !== A3 && "paused" !== A3 && "playing" !== A3 || this._restoreTrackSelection(), this.updateControlsState(), "buffering" === A3 && this._qoe.bufferingStartNow(), "buffering" === A3) {
-        const A4 = !!this.player?.deliveryStarved?.();
-        A4 && this._deliveryStalls++, !A4 && this.player?.deviceIsBottleneck?.() || this._linkStalls++;
+        if (!this.player?.nothingLeftToFetch?.()) {
+          const A4 = !!this.player?.deliveryStarved?.();
+          A4 && this._deliveryStalls++, !A4 && this.player?.deviceIsBottleneck?.() || this._linkStalls++;
+        }
       } else this._qoe.bufferingEndNow();
       if (null !== this._pendingSeek && ("ready" === A3 || "paused" === A3 || "playing" === A3)) {
         const A4 = this._pendingSeek;
@@ -131337,10 +131446,14 @@ class MoviElement extends HTMLElement {
   }
   scheduleAttrLoad() {
     this._hasConnected && !this._attrLoadScheduled && (this._attrLoadScheduled = true, queueMicrotask(() => {
-      this._attrLoadScheduled = false, this.isConnected && (this._src || this._sourceAdapter) && this.load();
+      this._attrLoadScheduled = false, this.isConnected && (this._src || this._sourceAdapter) && this.loadSource();
     }));
   }
+  _pageLoadGuard;
   async load() {
+    if (!this._pageLoadGuard?.()) return this.loadSource();
+  }
+  async loadSource() {
     if (this._titleAutoLoaded = false, this._lastDuration = 0, this._qualitySwitchInProgress || this._fullRecreateInFlight || (this._switchResumeDuration = 0, this._restoreRungSrc = null, this._restoreHealthySince = 0, this._frozenRecreateTried = false), this._qualityBadge = "", this._qualityBadgeReported = false, this._sourceRecoveriesThisSource = 0, this._userChoseMute = false, this._pendingQualityKey = null, this._preserveDecodeCapOnce ? this._preserveDecodeCapOnce = false : (this._decodeMaxHeight = Number.POSITIVE_INFINITY, this._decodeDownshifts = 0, this._connectionRetryTimer && (clearTimeout(this._connectionRetryTimer), this._connectionRetryTimer = null)), this.coverArtBitmap = null, this._coverArtBgUrl = "", this._coverArtResolved = false, this._posterCoverBitmap) try {
       this._posterCoverBitmap.close();
     } catch {
@@ -132025,21 +132138,21 @@ class MoviElement extends HTMLElement {
     if (b2.length > 0) {
       const v3 = b2.find((A3) => !this._engineTried.has(A3));
       if (v3) {
-        if (this._engineTried.add(v3), n.info(jo, `engine="…" — escalating to ${v3}`), "native" !== v3) return "wasm" === v3 ? this._streamDemuxNext = true : "dashjs" !== v3 && "hlsjs" !== v3 || (this._streamEngineNext = v3), void this.load().catch(() => {
+        if (this._engineTried.add(v3), n.info(jo, `engine="…" — escalating to ${v3}`), "native" !== v3) return "wasm" === v3 ? this._streamDemuxNext = true : "dashjs" !== v3 && "hlsjs" !== v3 || (this._streamEngineNext = v3), void this.loadSource().catch(() => {
         });
         if ("string" == typeof this._src) return this._nativeFallbackAttempted = true, void this.engageNativeFallback(this._src, A2, t2);
       }
     }
     if (!this.player?.isStreamPlayback?.() && !this._forcedStreamTried) {
       const A3 = this.player?.getSourceContentType?.() || "", t3 = lo[A3];
-      if (t3) return this._forcedStreamTried = true, this._forcedStreamNext = t3, n.info(jo, `Server calls this ${A3} — re-loading as ${t3.toUpperCase()} rather than as a file`), void this.load().catch(() => {
+      if (t3) return this._forcedStreamTried = true, this._forcedStreamNext = t3, n.info(jo, `Server calls this ${A3} — re-loading as ${t3.toUpperCase()} rather than as a file`), void this.loadSource().catch(() => {
       });
     }
     if (s2 && this.player?.isStreamPlayback?.()) {
       const A3 = "string" == typeof this._src ? this._src.toLowerCase() : "", t3 = A3.includes(".mpd"), v3 = A3.includes(".m3u8");
-      if ((t3 || v3) && !this._streamEngineTried) return this._streamEngineTried = true, this._streamEngineNext = t3 ? "dashjs" : "hlsjs", n.info(jo, `Stream decode error — retrying via ${this._streamEngineNext} (Shaka may be over-strict)`), void this.load().catch(() => {
+      if ((t3 || v3) && !this._streamEngineTried) return this._streamEngineTried = true, this._streamEngineNext = t3 ? "dashjs" : "hlsjs", n.info(jo, `Stream decode error — retrying via ${this._streamEngineNext} (Shaka may be over-strict)`), void this.loadSource().catch(() => {
       });
-      if ((t3 || v3) && !this._streamDemuxTried) return this._streamDemuxTried = true, this._streamDemuxNext = true, n.info(jo, "Stream decode error persists — retrying via the FFmpeg-WASM demuxer"), void this.load().catch(() => {
+      if ((t3 || v3) && !this._streamDemuxTried) return this._streamDemuxTried = true, this._streamDemuxNext = true, n.info(jo, "Stream decode error persists — retrying via the FFmpeg-WASM demuxer"), void this.loadSource().catch(() => {
       });
     }
     if ("native" === this._fallbackMode() && !this._nativeFallbackAttempted && "string" == typeof this._src) return this._nativeFallbackAttempted = true, void this.engageNativeFallback(this._src, A2, t2);
@@ -132465,7 +132578,7 @@ class MoviElement extends HTMLElement {
     if (this.noteSourceAssigned(), this._playlistSwitching || this.notePlaylistDetached(A2), this._resume && this.saveResumePosition(), this.stopResumeSaving(), this._resumeCheckedWithTitle = false, this.dispose(), this._sourceAdapter = null, this.announceLoadStart(A2 instanceof File ? A2.name : A2), A2 instanceof File) this._src = A2, this.resetForFreshSource(), this.removeAttribute("src"), this.updatePoster(), this.isConnected && this.initializePlayer();
     else if ("string" == typeof A2) if (A2) {
       const t2 = this.getAttribute("src") === A2;
-      this.setAttribute("src", A2), t2 && (this._src = A2, this.resetForFreshSource(), this.updatePoster(), this.isConnected && this.load());
+      this.setAttribute("src", A2), t2 && (this._src = A2, this.resetForFreshSource(), this.updatePoster(), this.isConnected && this.loadSource());
     } else this.removeAttribute("src"), this._src = null, this.resetToEmptyState();
     else this.removeAttribute("src"), this._src = null, this.resetToEmptyState();
   }
@@ -132485,7 +132598,7 @@ class MoviElement extends HTMLElement {
     return this._headers;
   }
   set headers(A2) {
-    this._headers = A2 && "object" == typeof A2 ? { ...A2 } : null, this.isConnected && (this._src || this._sourceAdapter) && this.load();
+    this._headers = A2 && "object" == typeof A2 ? { ...A2 } : null, this.isConnected && (this._src || this._sourceAdapter) && this.loadSource();
   }
   fadeOutAudio(A2 = 200) {
     this.player?.fadeOutAudio(A2);
@@ -132530,7 +132643,7 @@ class MoviElement extends HTMLElement {
   async loadEncrypted(A2) {
     this.resetTimeline(), this.syncThumbnailRotation(0), this.player && (this.player.destroy(), this.player = null), this.isLoading = true, this.emptyStateIndicator && (this.emptyStateIndicator.style.display = "none");
     try {
-      this.player = new MoviPlayer({ source: { type: "encrypted", encrypted: A2, ...this._headers && { headers: this._headers } }, renderer: "canvas", decoder: this._sw, canvas: this.canvas, enablePreviews: this._thumb || !!this._storyboard, frameRate: this._fps || void 0, ...this._headers && { headers: this._headers } }), this.player.setPrecisePreviews(this._thumbPrecise), this.player.setStoryboard(this._storyboard), this.warmStoryboardSheets(), this._chapters && this.player.setChapters(this._chapters), this._cropBars && this.applyBarCrop(), this.setupAudioOutputs(), this.setupEventHandlers(), this.attachFrameCallbackBridge(), await this.player.load(), this.attachFrameCallbackBridge(), this._bufferSize > 0 && this.player.setMaxBufferSize(this._bufferSize), this.updateVolume(), this.updateMuted(), this.updatePlaybackRate(), this.updateCanvasSize(), this.updateFitMode(), this.updateTimeDisplay(), this.player && (this.player.setHDREnabled(this._hdr), this.player.setStableAudio(this._stableVolume), this.player.setBindAV(this._bindAV), this.player.setBackgroundPlay(this._backgroundPlay), this.player.setSubtitleOverlay(this.subtitleOverlay), this.updateStableAudioUI()), this.updateHDRVisibility(), this.updateControlsVisibility(), this.updateControlsState(), this.updateLoadingIndicator(), this.renderChapterMarkers(), this.startUIUpdates(), this._startAt > 0 && this.player ? await this.player.seek(this._startAt).catch(() => {
+      this.player = new MoviPlayer({ source: { type: "encrypted", encrypted: A2, ...this._headers && { headers: this._headers } }, renderer: "canvas", decoder: this._sw, canvas: this.canvas, enablePreviews: this._thumb || !!this._storyboard, frameRate: this._fps || void 0, ...this._headers && { headers: this._headers } }), this.player.setPrecisePreviews(this._thumbPrecise), this.player.setStoryboard(this._storyboard), this.warmStoryboardSheets(), this._chapters && this.player.setChapters(this._chapters), this._cropBars && this.applyBarCrop(), this.setupAudioOutputs(), this.setupEventHandlers(), this.attachFrameCallbackBridge(), this._bufferSize > 0 && this.player.setMaxBufferSize(this._bufferSize), await this.player.load(), this.attachFrameCallbackBridge(), this._bufferSize > 0 && this.player.setMaxBufferSize(this._bufferSize), this.updateVolume(), this.updateMuted(), this.updatePlaybackRate(), this.updateCanvasSize(), this.updateFitMode(), this.updateTimeDisplay(), this.player && (this.player.setHDREnabled(this._hdr), this.player.setStableAudio(this._stableVolume), this.player.setBindAV(this._bindAV), this.player.setBackgroundPlay(this._backgroundPlay), this.player.setSubtitleOverlay(this.subtitleOverlay), this.updateStableAudioUI()), this.updateHDRVisibility(), this.updateControlsVisibility(), this.updateControlsState(), this.updateLoadingIndicator(), this.renderChapterMarkers(), this.startUIUpdates(), this._startAt > 0 && this.player ? await this.player.seek(this._startAt).catch(() => {
       }) : this._resume && this.player && (this._resumeDialogPending = true), this._resume && this.startResumeSaving(), this._autoplay && this.player ? await this.player.play().catch(() => {
       }) : this.player && 0 === this._startAt && this.player.seek(0, { internal: true }).catch(() => {
       }), this.updateAmbientMode(), this.dispatchEvent(new Event("loadeddata")), this.isLoading = false, this._pendingPlay && this.player && !this._isUnsupported ? (this._pendingPlay = false, this.startDeferredPlay()) : this._pendingPlay = false, n.info("MoviElement", "Encrypted source loaded");

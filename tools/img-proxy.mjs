@@ -173,12 +173,17 @@ async function proxyVideo(req, res, target) {
     return res.end();
   }
 
-  // Piped as it arrives: a 500 MB episode is never held whole in memory
+  // Piped as it arrives: a 500 MB episode is never held whole in memory. The player going (a
+  // channel changed, the tab closed) lets go of the panel's stream at once: a live channel's .ts
+  // never ends by itself, and a panel that allows one connection would refuse the next channel
   let sent = 0;
+  const gone = new Promise((r) => res.once('close', r));
+  res.once('close', () => controller.abort());
   try {
     for await (const piece of upstream.body) {
+      if (res.destroyed) break;
       sent += piece.length;
-      if (!res.write(piece)) await new Promise((r) => res.once('drain', r));
+      if (!res.write(piece)) await Promise.race([new Promise((r) => res.once('drain', r)), gone]);
     }
   } catch (e) {
     // The player closed the tab, or the panel cut the stream: nothing left to say
