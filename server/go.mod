@@ -3,7 +3,7 @@ module iptv-player/server
 go 1.27.5
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	modernc.org/sqlite v1.64.0
 )
 
