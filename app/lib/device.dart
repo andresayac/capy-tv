@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'browser.dart';
 import 'platform.dart';
 
 const _channel = MethodChannel('iptv_player/device');
@@ -15,14 +16,31 @@ var lowMemory = false;
 /// The device's memory and the room left on its disk, where the platform says (Android).
 int? memoryMb, freeStorageMb;
 
-/// What a device can afford, from a 1 GB TV stick up. Computers and iPhones do not say, and have plenty.
+/// In a browser on a phone or a tablet. Flutter draws there in JavaScript, every frame on the
+/// page's own thread (WebAssembly is not for iPhones yet), far slower than the native apps: it is
+/// given less to draw (see [DeviceTier.medium] and [movingBackdrops]; index.html also draws it at
+/// two pixels per point rather than three).
+var touchBrowser = false;
+
+/// Opened from the Home Screen as an app on a phone or a tablet: always landscape, as the native
+/// apps are. Android's browsers turn it by the manifest; an iPhone's ignores that, so the app draws
+/// itself turned while the phone is upright (see Sideways).
+var landscapeWebApp = false;
+
+/// What a device can afford, from a 1 GB TV stick up. Computers and iPhones do not say, and have
+/// plenty; a phone's browser does not say either, and has far less to draw with.
 enum DeviceTier { low, medium, high }
 
 DeviceTier get deviceTier => switch (memoryMb) {
   _ when lowMemory => DeviceTier.low,
+  _ when touchBrowser => DeviceTier.medium,
   final mb? when mb < 3584 => DeviceTier.medium,
   _ => DeviceTier.high,
 };
+
+/// Whether the screens' backdrops may move (a wall of posters going by, slides coming closer): the
+/// whole screen is drawn again every frame then. Not on a 1 GB stick, nor in a phone's browser.
+bool get movingBackdrops => deviceTier != DeviceTier.low && !touchBrowser;
 
 /// What images may take on this device: decoded in memory, kept on disk, coming at once, read ahead
 /// of what a list shows (logical pixels), and their size against what they are shown at.
@@ -73,8 +91,13 @@ Future<void> setDeviceMode(String mode) async {
   }
 }
 
-/// Asks the platform once at startup (see MainActivity.kt).
+/// Asks the platform once at startup (see MainActivity.kt), or the browser.
 Future<void> detectDevice() async {
+  if (isWeb) {
+    touchBrowser = browserOnTouchScreen;
+    landscapeWebApp = touchBrowser && browserInstalledApp;
+    return;
+  }
   if (!isAndroid) return;
   try {
     deviceMode = (await SharedPreferences.getInstance()).getString(_deviceModeKey) ?? '';

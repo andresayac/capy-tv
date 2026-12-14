@@ -77,13 +77,47 @@ const relabel = (b, at) => {
   b[at + 1] = (b[at + 1] | 0x20) & ~0x40;
 };
 
+// ---------------------------------------------------------------------------------------------
+// The shape of an MPEG-2 picture
+//
+// A TV channel captured off the air sends 16:9 (or 4:3) as 720×480 or 720×576: its pixels are not
+// square, and every sequence header says what shape the picture is. movi draws the pixels square,
+// so a 16:9 channel showed squeezed to 3:2. The header is read here, as the bytes go by, and the app
+// gives the picture its shape (see lib/player/movi_player_web.dart, MoviPicture).
+
+/** What aspect_ratio_information says of the picture's shape: 1 is square pixels, nothing to do. */
+const SHAPES = { 2: 4 / 3, 3: 16 / 9, 4: 2.21 };
+
+/** The last MPEG-1/2 video sequence header in [b]: its size and shape; null when there is none. */
+const findSequence = (b) => {
+  let found = null;
+  for (let i = b.indexOf(0xb3, 3); i >= 0 && i + 4 < b.length; i = b.indexOf(0xb3, i + 1)) {
+    if (b[i - 1] !== 1 || b[i - 2] !== 0 || b[i - 3] !== 0) continue;
+    const w = (b[i + 1] << 4) | (b[i + 2] >> 4);
+    const h = ((b[i + 2] & 0x0f) << 8) | b[i + 3];
+    const aspect = b[i + 4] >> 4;
+    if (w > 0 && h > 0 && aspect >= 1 && aspect <= 4) found = { w, h, aspect };
+  }
+  return found;
+};
+
 export class HevcFixSource extends HttpSource {
   /** The first bytes of the stream's SPS as the encoder wrote it; null until the header is read. */
   sps = null;
   checkedHeader = false;
   fixed = 0;
+  /** The MPEG-2 picture's size and shape, as its latest sequence header says; null for others. */
+  sequence = null;
+
+  /** Notes the shape of an MPEG-2 picture in [bytes], which a channel may change (4:3 ↔ 16:9). */
+  sniff(bytes) {
+    const found = findSequence(bytes);
+    if (found) this.sequence = found;
+    return bytes;
+  }
 
   fix(bytes) {
+    this.sniff(bytes);
     if (!this.checkedHeader) {
       const found = findHvcc(bytes);
       if (found) this.sps = found.sps;
@@ -101,6 +135,10 @@ export class HevcFixSource extends HttpSource {
   }
 
   async read(offset, length) {
+    // A live channel (one .ts that never ends) answers with what has arrived, perhaps only the
+    // margin before offset: cut down to what was asked, that would read as its end. Its codecs
+    // are a TV channel's, never the mislabelled HEVC of a file
+    if (this.isEndless && this.isEndless()) return this.sniff(new Uint8Array(await super.read(offset, length))).buffer;
     const size = this.getKnownSize ? this.getKnownSize() : 0;
     const from = Math.max(0, offset - MARGIN);
     const to = size > 0 ? Math.min(size, offset + length + MARGIN) : offset + length + MARGIN;
@@ -256,6 +294,9 @@ class CapyMoviHost {
     // to press; anything else is the app's to say, now rather than when its wait runs out
     el.addEventListener('errordisplay', (e) => {
       if (el !== this.el) return;
+      // A live channel whose connection dropped: the error before this screen said so, and the
+      // app opens the channel again. Not the decoder's doing, whatever the screen offers
+      if (CapyMoviHost.dropped(this.source)) return;
       const d = e.detail || {};
       if (this.mode === 'hardware' && d.canTrySoftware) return this.toSoftware(`hardware refused: ${d.title || 'format'}`);
       const message = [d.title, d.message].filter(Boolean).join(': ') || 'error';
@@ -264,9 +305,10 @@ class CapyMoviHost {
     });
 
     // What the last element already read of the file: its head, so the new one starts from there
-    // instead of fetching it again (seconds, through a proxy)
+    // instead of fetching it again (seconds, through a proxy). Not a live channel's: a new
+    // connection starts it wherever the channel is by then
     const before = this.source;
-    if (before && before.url === this.url && before.headBuffer && before.headFilled > 0) {
+    if (before && !CapyMoviHost.endless(before) && before.url === this.url && before.headBuffer && before.headFilled > 0) {
       try {
         HttpSource.offerWarmHead(this.url, before.headBuffer.slice(0, before.headFilled));
       } catch (e) {
@@ -366,9 +408,29 @@ class CapyMoviHost {
     el.pause();
   }
 
+  /** Whether [source] reads a live channel: one .ts that never ends, read as it comes. */
+  static endless(source) {
+    try {
+      return !!(source && source.isEndless && source.isEndless());
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** Whether [source] read a live channel whose connection dropped (or went quiet). */
+  static dropped(source) {
+    try {
+      return CapyMoviHost.endless(source) && !!(source.getFatalError && source.getFatalError());
+    } catch (e) {
+      return false;
+    }
+  }
+
   seek(t) {
     const el = this.el;
     if (!el) return;
+    // A live channel is read as it comes: there is nothing behind or ahead to go to
+    if (CapyMoviHost.endless(this.source)) return;
     t = Math.max(0, t);
     let state = 'idle';
     try {
@@ -490,11 +552,31 @@ class CapyMoviHost {
       state,
       w: el ? el.videoWidth || 0 : 0,
       h: el ? el.videoHeight || 0 : 0,
+      dar: this.shape(el),
       volume: this.volume,
       muted: this.muted,
       rate: el ? el.playbackRate || this.rate : this.rate,
       mode: this.mode,
     };
+  }
+
+  /**
+   * The picture's shape (width over height) where its pixels are not square, as an MPEG-2
+   * sequence header says; 0 otherwise. Only a header of the picture's own size counts: four
+   * bytes of something else may look like one.
+   */
+  shape(el) {
+    const seq = this.source && this.source.sequence;
+    if (!seq || !el || seq.w !== el.videoWidth || seq.h !== el.videoHeight) return 0;
+    // MPEG-1 writes the pixels' shape in the same place, with other meanings
+    try {
+      const tm = el.player && el.player.trackManager;
+      const v = tm && tm.getActiveVideoTrack ? tm.getActiveVideoTrack() : null;
+      if (!v || v.codec !== 'mpeg2video') return 0;
+    } catch (e) {
+      return 0;
+    }
+    return SHAPES[seq.aspect] || 0;
   }
 
   /**
@@ -536,6 +618,10 @@ class CapyMoviHost {
     const out = { 'hwdec-current': this.mode === 'hardware' ? 'webcodecs' : 'no', 'capy-switched': this.switched || '' };
     if (!p) return out;
     try {
+      // What decodes the picture, not what was asked for: WebCodecs has no MPEG-2 (a channel
+      // captured off the air) nor Xvid, and movi decodes those in software by itself
+      const decoder = String((p.getStats && p.getStats())['Video Decoder'] || '');
+      if (/^software/i.test(decoder)) out['hwdec-current'] = 'no';
       const tm = p.trackManager;
       const v = tm && tm.getActiveVideoTrack ? tm.getActiveVideoTrack() : null;
       const a = tm && tm.getActiveAudioTrack ? tm.getActiveAudioTrack() : null;
@@ -703,7 +789,8 @@ class CapyMoviHost {
   toSoftware(why) {
     if (this.mode !== 'hardware' || !this.el) return;
     const el = this.el, p = el.player;
-    const at = Math.max(0, (el.currentTime || 0) - 1);
+    // A live channel opens again where it is now, with no place to go back to
+    const at = CapyMoviHost.endless(this.source) ? 0 : Math.max(0, (el.currentTime || 0) - 1);
     let audio = null, sub = undefined;
     try {
       const tm = p && p.trackManager;

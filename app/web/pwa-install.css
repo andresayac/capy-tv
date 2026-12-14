@@ -1,0 +1,57 @@
+#capy-install[hidden] { display: none; }
+/* The app's own full screen (Safari on an iPhone has none for a page): the picture alone */
+html[data-capy-fullscreen] #capy-install { display: none; }
+
+#capy-install {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 10000;
+  display: flex;
+  max-width: calc(100vw - 24px);
+  align-items: center;
+  border: 1px solid #52756a;
+  border-radius: 16px;
+  background: #182c26;
+  box-shadow: 0 4px 24px #0006;
+}
+
+#capy-install button,
+#capy-install-dialog button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: transparent;
+  color: #f3f5f4;
+  font: 600 14px/1.4 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+}
+
+#capy-install-dismiss { min-width: 44px; font-size: 24px !important; }
+
+#capy-install-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border: 1px solid #3c5149;
+  border-radius: 24px;
+  padding: 24px;
+  background: #141c19;
+  color: #edefed;
+  font: 16px/1.5 system-ui, -apple-system, sans-serif;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#capy-install-dialog::backdrop { background: #000b; }
+#capy-install-dialog img { border-radius: 16px; }
+#capy-install-dialog h2 { margin: 14px 0; font-size: 24px; line-height: 1.2; }
+#capy-install-dialog ol { padding-left: 24px; }
+#capy-install-dialog li { padding: 5px 0; }
+#capy-install-note { color: #b9c5bf; font-size: 14px; }
+#capy-install-dialog form { margin-top: 20px; text-align: right; }
+#capy-install-dialog button { background: #315c49; min-width: 88px; }
+#capy-install button:focus-visible,
+#capy-install-dialog button:focus-visible { outline: 2px solid #e9ad67; outline-offset: 2px; }

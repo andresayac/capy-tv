@@ -119,4 +119,25 @@ void main() {
     }
     picture.dispose();
   });
+
+  // Can run alone without rewriting native artwork:
+  // flutter test tool/generate_icons.dart --plain-name 'generate Capy TV web artwork'
+  test('generate Capy TV web artwork', () async {
+    final source = File('assets/branding/capy-icon.svg').readAsStringSync();
+    final picture = (await vg.loadPicture(SvgStringLoader(source), null)).picture;
+    Future<Uint8List> icon(int size, {double inset = 0.04}) => _png(size, size, (canvas) {
+      canvas.drawColor(_green, BlendMode.src);
+      final padding = size * inset;
+      _drawLogo(canvas, picture, Rect.fromLTWH(padding, padding, size - padding * 2, size - padding * 2));
+    });
+
+    for (final size in [192, 512]) {
+      _write('web/icons/Icon-$size.png', await icon(size));
+      // The entire mark fits inside the central 80% safe circle of a maskable icon.
+      _write('web/icons/Icon-maskable-$size.png', await icon(size, inset: 0.22));
+    }
+    _write('web/icons/apple-touch-icon.png', await icon(180));
+    _write('web/favicon.png', await icon(32));
+    picture.dispose();
+  });
 }

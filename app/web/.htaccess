@@ -1,0 +1,15 @@
+# Optional Apache configuration for shared hosting. Nginx ignores this file.
+DirectoryIndex index.html
+
+<IfModule mod_mime.c>
+  AddType application/wasm .wasm
+  AddType application/javascript .js .mjs
+  AddType application/manifest+json .webmanifest
+</IfModule>
+
+<IfModule mod_headers.c>
+  # Entry points keep their names between releases, so revalidate after an update.
+  <FilesMatch "\.(html|js|mjs|json|css|wasm)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>

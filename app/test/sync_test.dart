@@ -644,6 +644,37 @@ void main() {
       other.close();
     });
 
+    test('unreadable encrypted items are retried instead of reported as up to date', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'retry-reader@example.com', 'correct horse');
+      addTearDown(other.close);
+      const good = Playlist(id: 'readable', name: 'Readable', type: PlaylistType.m3u, url: 'https://lists.test/ok');
+      const retry = Playlist(id: 'retry', name: 'Recovered', type: PlaylistType.m3u, url: 'https://lists.test/retry');
+      final fixed = await other.item('playlist/retry', {
+        'at': _ago(const Duration(minutes: 5)),
+        'data': retry.toJson(),
+      });
+      final damaged = base64.decode(fixed.payload!);
+      damaged[damaged.length - 1] ^= 1; // valid payload encoding, invalid authentication tag
+      await other.put([
+        RemoteItem(fixed.id, base64.encode(damaged)),
+        await other.item('playlist/readable', {'at': _ago(const Duration(minutes: 5)), 'data': good.toJson()}),
+      ]);
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'retry-reader@example.com', password: 'correct horse');
+      expect(sync.status, SyncStatus.offline);
+      expect(sync.problem, SyncProblem.server);
+      expect((await PlaylistStore.instance.load()).map((p) => p.name), ['Readable']);
+      final state = jsonDecode((await SharedPreferences.getInstance()).getString('sync.state')!) as Map;
+      expect(state['rev'], 0, reason: 'the failed read must not advance the cursor');
+
+      await other.put([fixed]);
+      await sync.syncNow();
+      expect(sync.status, SyncStatus.synced);
+      expect((await PlaylistStore.instance.load()).map((p) => p.name), unorderedEquals(['Readable', 'Recovered']));
+      await sync.signOut();
+    });
+
     test('a playlist removed here is removed on the others, and its library goes with it', () async {
       if (server == null) return markTestSkipped('no sync server');
       final other = await _OtherDevice.create(url, 'ida@example.com', 'correct horse');

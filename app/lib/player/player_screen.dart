@@ -28,6 +28,7 @@ import '../data/source.dart' show SourceError, SourceException;
 import '../data/stream_stats.dart';
 import '../data/watch_time.dart';
 import '../data/xtream.dart' show XtreamSource;
+import '../data/xtream_paths.dart';
 import '../desktop_window.dart';
 import '../device.dart';
 import '../l10n/app_localizations.dart';
@@ -291,8 +292,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   Media _mediaFor(PlayItem item, {Duration? start}) {
     final relay = _relay;
     if (relay != null) return Media(relay.url);
+    // A channel the browser's player gave no picture: its .ts, in movi (see _checkBrowserPicture)
+    if (isWeb && item.isLive && _noPictureInBrowser[item.url] == true) {
+      final ts = liveTsOf(item.url);
+      if (ts != null) return moviLiveMedia(ts: videoUrl(ts), hls: videoUrl(item.url), headers: item.headers);
+    }
     return Media(videoUrl(item.url), httpHeaders: item.headers, start: start);
   }
+
+  /// Live channels the browser's player gave sound and no picture this session, by address: true
+  /// while movi plays them, false where movi could not either and the browser's player has them.
+  /// Kept for the session, so a channel visited again opens straight in the one that shows it.
+  static final _noPictureInBrowser = <String, bool>{};
 
   /// Lets go of the hidden sound element of movi_sound.dart, if the last stream had one. In a
   /// browser nothing reads a stream a second time any more: a file plays in movi itself, picture,
@@ -334,6 +345,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     Pip.onPlayPause = _togglePlay;
     Pip.onClosed = _onPipClosed;
     Pip.active.addListener(_onPip);
+    _fullscreen = DesktopWindow.instance.fullScreen.value;
+    DesktopWindow.instance.fullScreen.addListener(_followFullscreen);
     _lifecycle = AppLifecycleListener(onStateChange: _onAppState);
     Pip.supported().then((on) => mounted && on ? setState(() => _pip = true) : null);
     if (_mobile && !isTv) _readBrightness(); // ready for the first move
@@ -402,6 +415,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         });
         if (_resumedFrom != null) _hideResumeLater();
         unawaited(_deinterlace());
+        unawaited(_checkHardwarePicture());
+        unawaited(_checkBrowserPicture());
         if (_failed) {
           setState(() => _failed = false); // it recovered after all
           _focus.requestFocus();
@@ -480,6 +495,48 @@ class _PlayerScreenState extends State<PlayerScreen>
     // A build without the filter refuses it, and the picture stays as it is
     final interlaced = await playerProperty(player, 'video-frame-info/interlaced') == 'yes';
     await setPlayerProperty(player, 'deinterlace', interlaced ? 'yes' : 'no');
+  }
+
+  /// Android's hardware decoder draws straight to the screen, and only what the device's chip
+  /// decodes. A codec the chip has no decoder for (MPEG-2, a channel captured off the air, on many
+  /// boxes and phones) mpv decodes in software instead, which that screen cannot show: the sound
+  /// plays over black. Then this viewing goes over to the software decoder by itself.
+  Future<void> _checkHardwarePicture() async {
+    if (!isAndroid || !widget.engine.hardware) return;
+    final session = _session;
+    // A radio has no picture to look for
+    if (!player.state.tracks.video.any((t) => t.id != 'auto' && t.id != 'no')) return;
+    // A moment after the start, not at it: the decoder is surely set up by then
+    await Future<void>.delayed(const Duration(seconds: 1));
+    if (!mounted || session != _session || !_started || !widget.engine.hardware) return;
+    final hwdec = await playerProperty(player, 'hwdec-current');
+    if (!mounted || session != _session || !widget.engine.hardware) return;
+    if (hwdec.startsWith('mediacodec')) return;
+    debugPrint('Player: the hardware decoder did not take the picture (hwdec "$hwdec"); software');
+    await _switchDecoder(false, auto: true);
+  }
+
+  /// A browser decodes no MPEG-2 (a channel captured off the air), and hls.js leaves such a
+  /// picture out of what it gives the <video>: the sound plays over black. A panel's channel then
+  /// plays in movi from its .ts, which decodes the picture itself (see movi_player_web.dart).
+  Future<void> _checkBrowserPicture() async {
+    if (!isWeb || !_item.isLive || _relay != null) return;
+    final session = _session, url = _stream.url;
+    // A moment after the start: a picture's size comes with its first frame, after the sound's
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (!mounted || session != _session || !_started || _stream.url != url) return;
+    final known = _noPictureInBrowser[url];
+    if (known == true && !playsLiveInMovi(player)) {
+      // movi could not open it, and went back to the browser's player: that one keeps it
+      debugPrint('Player: movi could not play this channel either; the browser plays its sound');
+      _noPictureInBrowser[url] = false;
+      return;
+    }
+    if (known != null || (player.state.width ?? 0) > 0) return;
+    if (liveTsOf(url) == null) return; // no .ts to read: not a panel's channel
+    debugPrint('Player: the browser gave this channel no picture; movi plays its .ts');
+    _noPictureInBrowser[url] = true;
+    await _open(sameItem: true);
   }
 
   /// Opens the item; [sameItem] for its next copy after one that did not start, or the same copy
@@ -571,8 +628,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     await player.open(_mediaFor(stream, start: opensThere ? resume : null));
     if (session != _session) return;
     // A file in a browser's movi reads its head and probes it before the first frame, which took
-    // up to half a minute through a proxy: more time before it counts as not starting
-    if (playsFilesItself(player) && !_started) {
+    // up to half a minute through a proxy: more time before it counts as not starting. Not a
+    // channel's .ts, which starts with what is on now
+    if (playsFilesItself(player) && !_started && !item.isLive) {
       _watchdog?.cancel();
       _watchdog = Timer(moviStartTimeout - _startClock.elapsed, _fail);
     }
@@ -648,6 +706,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   Timer? _zap;
   var _decoderBusy = false;
 
+  /// The software decoder was taken by the app itself: the hardware showed no picture.
+  var _autoSoftware = false;
+
   @override
   void dispose() {
     unawaited(AudioGuard.release(_onSound));
@@ -665,6 +726,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _noteTime();
     _lockHintTimer?.cancel();
     Pip.active.removeListener(_onPip);
+    DesktopWindow.instance.fullScreen.removeListener(_followFullscreen);
     _lifecycle.dispose();
     _tapChannel(off: true);
     _relay?.close(); // what was recorded is kept
@@ -706,9 +768,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  Future<void> _setFullscreen(bool on) async {
-    await DesktopWindow.instance.setFullScreen(on); // the desktop title bar hides meanwhile
-    if (mounted) setState(() => _fullscreen = on);
+  /// [_fullscreen] follows what was done ([_followFullscreen]): a browser may refuse, or leave full
+  /// screen by itself (Esc).
+  Future<void> _setFullscreen(bool on) =>
+      DesktopWindow.instance.setFullScreen(on); // the desktop title bar hides meanwhile
+
+  void _followFullscreen() {
+    final on = DesktopWindow.instance.fullScreen.value;
+    if (mounted && on != _fullscreen) setState(() => _fullscreen = on);
   }
 
   @override
@@ -1070,7 +1137,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           ]),
         ),
         (l.audio, join([acodec, _channels(l, st.audioParams.channelCount), if (hz > 0) '${hz ~/ 1000} kHz'])),
-        (l.infoDecoder, hardware ? '${l.decoderHw} ($hwdec)' : (switched.isNotEmpty ? l.decoderSwAuto : l.decoderSw)),
+        (
+          l.infoDecoder,
+          hardware
+              ? '${l.decoderHw} ($hwdec)'
+              : (switched.isNotEmpty || _autoSoftware || playsLiveInMovi(player) ? l.decoderSwAuto : l.decoderSw),
+        ),
         (l.infoBitrate, join([bits(vbits), bits(abits)])),
         (l.infoBuffer, '${(double.tryParse(cache) ?? 0).toStringAsFixed(1)} s'),
         (l.infoDropped, drops.isEmpty ? '0' : drops),
@@ -1147,11 +1219,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// The other decoder, now: a new player opens what plays where it was, with this session's
   /// speed, volume and boost; the old one lets go.
   /// Switches to the [hardware] decoder or the software one; says which is in use after (the one
-  /// before, when another switch was still going on).
-  Future<bool> _switchDecoder(bool hardware) async {
+  /// before, when another switch was still going on). [auto]: the app's own, as the hardware showed
+  /// no picture (see [_checkHardwarePicture]), which the stream info says.
+  Future<bool> _switchDecoder(bool hardware, {bool auto = false}) async {
     // One at a time: two at once would each let go of the same player and leave one playing unseen
     if (hardware == widget.engine.hardware || _decoderBusy) return widget.engine.hardware;
     _decoderBusy = true;
+    _autoSoftware = auto && !hardware;
     final st = player.state, at = st.position;
     final Player old;
     try {

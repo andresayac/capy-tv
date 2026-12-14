@@ -7,6 +7,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'browser_fullscreen.dart';
 import 'platform.dart';
 
 export 'package:window_manager/window_manager.dart' show ResizeEdge;
@@ -27,9 +28,15 @@ class DesktopWindow with WindowListener {
   /// The player's full screen: the title bar is hidden while it lasts.
   final fullScreen = ValueNotifier(false);
 
+  /// The player's full screen where the browser has none to give (Safari on an iPhone): the app's
+  /// own, drawn turned sideways while the phone is held upright (see Sideways).
+  final ownFullScreen = ValueNotifier(false);
+
   /// Hides Windows' title bar before the first frame, so it never shows. Elsewhere, or if the
   /// window cannot be reached, the native one stays.
   Future<void> setUp() async {
+    // A browser's full screen also ends without the app (Esc, its own gesture): the player follows
+    if (isWeb) watchBrowserFullScreen((on) => fullScreen.value = on);
     if (!isWindows) return;
     try {
       await windowManager.ensureInitialized();
@@ -86,8 +93,17 @@ class DesktopWindow with WindowListener {
   Future<void> startResizing(ResizeEdge edge) => windowManager.startResizing(edge);
 
   /// The player's full screen. media_kit's own does not know the native title bar is hidden and
-  /// would leave a frame around the picture, so then window_manager does it.
+  /// would leave a frame around the picture, so then window_manager does it. In a browser it is
+  /// the browser's, [fullScreen] following what the browser says it did, or the app's own
+  /// ([ownFullScreen]) where there is none.
   Future<void> setFullScreen(bool on) async {
+    if (isWeb) {
+      if (browserHasFullScreen) return setBrowserFullScreen(on);
+      ownFullScreen.value = on;
+      markOwnFullScreen(on);
+      fullScreen.value = on;
+      return;
+    }
     if (ownTitleBar) {
       await windowManager.setFullScreen(on);
     } else {

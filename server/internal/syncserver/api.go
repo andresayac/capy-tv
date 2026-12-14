@@ -59,6 +59,7 @@ type API struct {
 // Config is what the server's owner decides.
 type Config struct {
 	TrustProxy       bool          // behind a reverse proxy: client addresses from X-Forwarded-For
+	CORSOrigins      []string      // exact browser app origins allowed to read /v1/ responses; empty: none
 	SignInsPerMinute int           // sign-up and sign-in attempts per address and per email
 	SignupCode       string        // when set, creating an account needs it
 	NoSignups        bool          // no new accounts at all: no code, and not opened to anyone
@@ -131,7 +132,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/relay/{room}/{to}", a.relayPoll)
 	mux.HandleFunc("DELETE /v1/relay/{room}", a.relayClose)
 	mux.HandleFunc("GET /companion", companion)
-	return mux
+	return withCORS(mux, a.config.CORSOrigins)
 }
 
 // Close ends the live sockets, which a server shutdown does not track, and the relay's rooms, so

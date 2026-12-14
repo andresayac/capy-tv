@@ -4,6 +4,9 @@ How to build, test and release Capy TV. The Samsung TV app has its own guide in
 [tizen/README.md](../tizen/README.md), the sync server in [server/README.md](../server/README.md),
 and the public site in [site/README.md](../site/README.md).
 
+For the Flutter web build, hosting upload and installation on iPhone, see
+[web-hosting.md](web-hosting.md).
+
 ## Getting started
 
 You need Flutter 3.47 (stable), and for the sync tests Go or Docker.

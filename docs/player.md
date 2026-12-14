@@ -147,6 +147,27 @@ connections. Code: `app/lib/player/background_play.dart`, `app/lib/player/player
   episodes offer **Skip intro** while it plays; kept on the device by the series' title, so another
   provider's copy has it too. Code: `app/lib/data/intro_marks.dart`.
 
+## A channel with sound and no picture
+
+Some channels are MPEG-2, as captured off the air. Many phones and boxes have no hardware decoder
+for it, and no browser decodes it at all. The player notices a moment after such a channel starts,
+and changes what decodes it for the rest of the viewing:
+
+- **On Android** the software decoder takes over, deinterlaced: mpv decodes such a picture itself,
+  and the hardware decoder's screen cannot show it. Stream info says *Software (the hardware showed
+  no picture)*.
+- **In a browser** the channel plays in movi-player (`app/web/movi/`), which reads the channel's
+  endless `.ts` and decodes the picture in WebAssembly. The browser's own player gets only the
+  sound from hls.js, which leaves an MPEG-2 picture out. Only a panel's channel has such a `.ts`
+  (an address like `/live/user/password/id.m3u8`); any other keeps its sound alone. The `.ts` is
+  read through the video proxy, as films are (CORS). Until the page is reloaded such a channel
+  opens straight in movi. A dropped connection opens it again at once. A 16:9 channel sent as
+  720×480 shows at 16:9, as its MPEG-2 header says. movi does not deinterlace (a 480i channel shows
+  combs on movement) and keeps nothing behind the live picture, so there is no rewind there.
+
+Code: `_checkHardwarePicture` and `_checkBrowserPicture` in `app/lib/player/player_screen.dart`,
+and `app/lib/player/movi_player_web.dart`.
+
 ## Audio and subtitles
 
 **Audio and subtitles** also has the sound and the subtitles **in sync** a tenth of a second at a

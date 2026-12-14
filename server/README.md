@@ -154,6 +154,7 @@ WantedBy=multi-user.target
 | `HOST` | all addresses | The address to listen on. `127.0.0.1` when a proxy on the same machine is the way in (as with `TRUST_PROXY`) |
 | `DATA` | `data/sync.db` | SQLite file. `:memory:` keeps nothing (tests) |
 | `TRUST_PROXY` | off | Set to `1` (or `true`) only when the server is reachable **only** through your proxy: `HOST=127.0.0.1`, a container published on `127.0.0.1`, or a firewall. Rate limits then use the last `X-Forwarded-For` address. The server says at startup whether it is on |
+| `CORS_ORIGINS` | none | Comma-separated web app origins, e.g. `https://capytv.example.com`. Use exact scheme, hostname and port, without a path or trailing slash. Empty: no cross-origin browser access. Native clients are unaffected |
 | `SIGNIN_LIMIT` | `10` | Sign-up and sign-in attempts per minute, per address and per email. Failed sign-ins to one account from one network also stop at 30 an hour and 100 a day |
 | `SIGNUP_CODE` | none | Invitation code needed to create an account. With none, no new accounts are made (unless `SIGNUP_OPEN`); those there are keep working |
 | `SIGNUP_OPEN` | off | `1` (or `true`) with no `SIGNUP_CODE`: anyone who reaches the server can create an account. The server says at startup which it is |
@@ -168,6 +169,44 @@ WantedBy=multi-user.target
 | `AI_PER_HOUR_TOTAL` | `300` | Requests to the model from all accounts together in an hour; `0` for no such cap |
 | `AI_MAX_TOKENS` | `4000` | The longest answer asked of the model: room for a reasoning model and the picks, not for a chat |
 | `APP_DIR` | `app` beside `DATA` (`/data/app` in Docker) | The app's releases, for devices to update themselves: see [App updates](#app-updates) |
+
+### A web app on another domain (CORS)
+
+When the browser app is hosted separately from the sync API, allow its origin on
+the **sync server**, then restart that server with the updated binary:
+
+```ini
+CORS_ORIGINS=https://capytv.dayax.net
+```
+
+For systemd, add `Environment=CORS_ORIGINS=https://capytv.dayax.net` to the
+service's `[Service]` section or an override. With Compose, set `CORS_ORIGINS`
+in the `.env` beside `docker-compose.yml` and recreate the updated service.
+This setting needs a server version that implements CORS; setting it on an old
+binary or image has no effect.
+
+Allowed origins receive `Access-Control-Allow-Origin` on API responses, including
+authentication errors. Preflight `OPTIONS /v1/...` requests are answered with
+204 without requiring authentication. The allowed methods are GET, HEAD, POST,
+PUT and DELETE, and the allowed headers are Authorization, Content-Type and
+Accept. Unknown origins, methods or headers get no cross-origin permission.
+Cookies and wildcard origins are not enabled; authentication still uses the
+same keys and bearer tokens as the native apps. Browser sync WebSockets already
+support token authentication and need the proxy's upgrade headers above.
+
+Check the deployed server without sending credentials:
+
+```sh
+curl -i -X OPTIONS https://sync.dayax.net/v1/sessions \
+  -H 'Origin: https://capytv.dayax.net' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: content-type'
+```
+
+Expect `204` and `Access-Control-Allow-Origin: https://capytv.dayax.net`. A 405
+means the request still reached a server or proxy without preflight support.
+Configure CORS in the server or in the reverse proxy, not both: duplicate
+`Access-Control-Allow-Origin` headers are rejected by browsers.
 
 ### Recommendations through the server
 
@@ -393,7 +432,7 @@ Rocket Loader) leave them alone: the page's policy allows its own scripts only.
 
 ```sh
 go test ./...                                                       # API tests
-docker run --rm -v "$PWD:/src" -w /src golang:1.27.4 go test -race ./...  # with the race detector
+docker run --rm -v "$PWD:/src" -w /src golang:1.27.5 go test -race ./...  # with the race detector
 ```
 
 The app's tests (`app/test/sync_test.dart`, `app/integration_test/sync_flow_test.dart`) build

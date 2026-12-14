@@ -6,6 +6,7 @@
 //	TRUST_PROXY=1 when it is only reachable through a reverse proxy (client address from X-Forwarded-For;
 //	              "true" works too): then HOST=127.0.0.1, or a firewall, so no one reaches it directly
 //	SIGNIN_LIMIT  sign-up and sign-in attempts per minute, per address and per email; default 10
+//	CORS_ORIGINS  comma-separated browser app origins (scheme, host and optional port); default none
 //	MAX_ACCOUNTS  no more accounts than this are created (0, the default: no limit)
 //	SIGNUP_CODE   when set, creating an account needs this code (an invitation): a private server.
 //	              With none, no new accounts, unless SIGNUP_OPEN=1: anyone who reaches it may make one
@@ -95,6 +96,7 @@ func main() {
 	open := truthy("SIGNUP_OPEN")
 	api := syncserver.NewAPI(store, syncserver.Config{
 		TrustProxy:       trustProxy,
+		CORSOrigins:      strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		SignInsPerMinute: number("SIGNIN_LIMIT", "10", 1),
 		SignupCode:       code,
 		NoSignups:        code == "" && !open,

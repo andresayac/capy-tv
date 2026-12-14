@@ -6,11 +6,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="Capy TV: an open-source IPTV player for your own provider.">
   <meta name="theme-color" content="#0B0B0F">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Capy TV">
+  <!-- Opaque, the page below it: drawn turned (see Sideways), the app's left edge is the phone's top -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <title>Capy TV</title>
-  <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="manifest" href="manifest.json?v={{CAPY_WEB_BUILD}}">
+  <link rel="icon" type="image/png" href="favicon.png?v={{CAPY_WEB_BUILD}}">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v={{CAPY_WEB_BUILD}}">
+  <link rel="stylesheet" href="pwa-install.css?v={{CAPY_WEB_BUILD}}">
+  <!--
+    The release's files, as the host and Cloudflare may keep a .js, .css or .json for years whatever
+    the release says: those named here carry ?v= and the release's build, and tool/build_web.ps1
+    moves the folders below into ones named after what is in them, and says so here. A plain
+    `flutter build web` or `flutter run` leaves them where they are (null: Flutter's own place).
+  -->
+  <script>
+    window.capyDirs = {"canvaskit":null,"assets":null,"movi":"movi/"};
+    // The worker that stretches the sync password (Argon2), seconds of work that would freeze the
+    // page: tool/build_web.ps1 compiles it; where it is missing the page does the work itself.
+    window.capyArgon2Worker = 'argon2_worker.js?v={{CAPY_WEB_BUILD}}';
+  </script>
+  <script>
+    // A phone or a tablet: Flutter draws every frame in JavaScript there, on the page's own thread.
+    // At two pixels per point rather than three it draws 56 % fewer, which those screens hardly
+    // show. Before Flutter starts, which reads the ratio to size what it draws.
+    if (window.devicePixelRatio > 2 && matchMedia('(pointer: coarse)').matches) {
+      Object.defineProperty(window, 'devicePixelRatio', { get: () => 2, configurable: true });
+    }
+  </script>
   <!--
     The movi-player element (WebCodecs + FFmpeg-WASM) is what plays a stream in a browser:
     the native <video> cannot open an IPTV .ts, cannot switch its audio languages, and chokes
@@ -21,7 +46,7 @@
   -->
   <script type="module">
     // Not fatal when absent: the player screen falls back to the browser's own <video>.
-    import('./movi/capy-movi.js').catch((e) => {
+    import(`./${window.capyDirs.movi}capy-movi.js`).catch((e) => {
       console.warn('movi-player is not available; playback falls back to <video>.', e);
     });
   </script>
@@ -65,9 +90,27 @@
 </head>
 <body>
   <div id="splash">
-    <img src="capy-icon.svg" alt="Capy TV">
+    <img src="capy-icon.svg?v={{CAPY_WEB_BUILD}}" alt="Capy TV">
   </div>
-  <script src="flutter_bootstrap.js" async></script>
+  <aside id="capy-install" hidden aria-label="Install Capy TV">
+    <button id="capy-install-open" type="button" aria-haspopup="dialog" aria-controls="capy-install-dialog">Install Capy TV</button>
+    <button id="capy-install-dismiss" type="button" aria-label="Dismiss installation tip">&times;</button>
+  </aside>
+  <dialog id="capy-install-dialog" aria-labelledby="capy-install-title">
+    <img src="icons/apple-touch-icon.png?v={{CAPY_WEB_BUILD}}" width="64" height="64" alt="">
+    <h2 id="capy-install-title">Capy TV on your Home Screen</h2>
+    <p id="capy-install-intro">Open this website in Safari, then:</p>
+    <ol>
+      <li id="capy-install-step-share">Tap Share (the square with an upward arrow). It may be inside Safari's menu.</li>
+      <li id="capy-install-step-home">Choose Add to Home Screen.</li>
+      <li id="capy-install-step-add">Keep Open as Web App enabled if shown, then tap Add.</li>
+    </ol>
+    <p id="capy-install-note">Next time, open Capy TV from its icon. An internet connection is needed to watch.</p>
+    <form method="dialog"><button id="capy-install-close" type="submit">Got it</button></form>
+  </dialog>
+  <script src="pwa-install.js?v={{CAPY_WEB_BUILD}}" defer></script>
+  <!-- The entry point is inline so a host's old cached bootstrap cannot load an older app. -->
+  <script>{{flutter_bootstrap_js}}</script>
   <script>
     // Flutter calls this once its first frame is on screen (see main.dart)
     window.capyReady = function () {
@@ -76,6 +119,7 @@
         splash.classList.add('gone');
         setTimeout(() => splash.remove(), 300);
       }
+      window.dispatchEvent(new Event('capy-ready'));
     };
   </script>
 </body>

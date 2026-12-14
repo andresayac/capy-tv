@@ -37,8 +37,9 @@ class PosterBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final moving = motion && !MediaQuery.disableAnimationsOf(context);
-    // A 1 GB stick recomposes the whole screen each frame for a moving wall: it keeps it still
-    final light = deviceTier != DeviceTier.low;
+    // A 1 GB stick or a phone's browser recomposes the whole screen each frame for a moving wall:
+    // it keeps it still
+    final light = movingBackdrops;
     return ColoredBox(
       color: AppColors.black,
       child: Stack(

@@ -11,6 +11,7 @@ import '../data/playlists.dart';
 import '../data/profiles.dart';
 import '../data/secrets.dart';
 import '../device.dart';
+import '../platform.dart' show isWeb;
 import 'app_update.dart';
 import 'cast.dart';
 import 'sync_client.dart';
@@ -543,6 +544,9 @@ class SyncService extends ChangeNotifier {
     _debounce = _lazy = null;
     _setStatus(SyncStatus.syncing);
     try {
+      // Earlier web builds advanced past encrypted items that dart:io's gzip could not open.
+      // Replay once with the browser-capable reader, keeping local edits and deletion history.
+      if (isWeb && _state.webReader < 1) _state.rev = 0;
       final joining = !_state.joined;
       // Changes here are noted before fetching, so they are not taken for older ones; when
       // joining, what the account has comes first
@@ -628,6 +632,7 @@ class SyncService extends ChangeNotifier {
     }
     final playlists = <Map<String, dynamic>>[], libraries = <Map<String, dynamic>>[], casts = <Map<String, dynamic>>[];
     Map<String, dynamic>? profiles;
+    var openedAll = true;
     for (final item in changes.items) {
       if (item.payload == null) continue;
       try {
@@ -644,7 +649,8 @@ class SyncService extends ChangeNotifier {
           (key.startsWith('playlist/') ? playlists : libraries).add(envelope);
         }
       } on Object catch (e) {
-        debugPrint('sync: skipped an item that does not open: $e');
+        openedAll = false;
+        debugPrint('sync: an item could not be opened: ${e.runtimeType}');
       }
     }
     // Playlists that are here under their own id first, so those found by provider account
@@ -690,7 +696,11 @@ class SyncService extends ChangeNotifier {
         debugPrint('sync: skipped a request it cannot take: $x');
       }
     }
+    // Successfully decoded items are still applied, but failed decryption must not become
+    // "up to date" or advance the cursor past data this device has never read.
+    if (!openedAll) throw const SyncException(SyncProblem.server);
     _state.rev = changes.at.rev;
+    _state.webReader = 1;
     _state.joined = true;
     await _saveState();
   }
@@ -860,6 +870,7 @@ class _SyncState {
     return _SyncState()
       ..epoch = j['epoch'] as int
       ..rev = j['rev'] as int
+      ..webReader = j['webReader'] as int? ?? 0
       ..joined = j['joined'] == true
       ..playlists.addAll({
         for (final MapEntry(:key, :value) in (j['playlists'] as Map<String, dynamic>).entries)
@@ -872,6 +883,7 @@ class _SyncState {
 
   var epoch = 0; // which account, among those that had this email
   var rev = 0; // the account's revision this device has caught up with
+  var webReader = 0; // 1: can read the gzip-compressed items in browsers
   var joined = false; // synced with the account at least once
   final playlists = <String, _Known>{}; // by sync id
   final libraries = <String, String>{}; // by sync id[@profile]: fingerprint of what the server has
@@ -890,6 +902,7 @@ class _SyncState {
     'v': _version,
     'epoch': epoch,
     'rev': rev,
+    'webReader': webReader,
     'joined': joined,
     'playlists': {for (final MapEntry(:key, :value) in playlists.entries) key: value.toJson()},
     'libraries': libraries,
