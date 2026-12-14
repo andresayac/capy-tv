@@ -3284,7 +3284,7 @@ abstract class AppLocalizations {
   /// **'Software'**
   String get decoderSw;
 
-  /// Stream info, in a browser: the film went over to software decoding by itself because the device's hardware decoder gave no picture
+  /// Stream info, in a browser or on Android: what plays went over to software decoding by itself because the device's hardware decoder gave no picture
   ///
   /// In en, this message translates to:
   /// **'Software (the hardware showed no picture)'**

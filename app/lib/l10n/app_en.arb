@@ -1143,7 +1143,7 @@
   "decoderSw": "Software",
   "decoderSwAuto": "Software (the hardware showed no picture)",
   "@decoderSwAuto": {
-    "description": "Stream info, in a browser: the film went over to software decoding by itself because the device's hardware decoder gave no picture"
+    "description": "Stream info, in a browser or on Android: what plays went over to software decoding by itself because the device's hardware decoder gave no picture"
   },
   "channelsMono": "MONO",
   "channelsStereo": "STEREO",

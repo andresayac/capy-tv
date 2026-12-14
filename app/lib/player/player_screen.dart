@@ -404,6 +404,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         });
         if (_resumedFrom != null) _hideResumeLater();
         unawaited(_deinterlace());
+        unawaited(_checkHardwarePicture());
         if (_failed) {
           setState(() => _failed = false); // it recovered after all
           _focus.requestFocus();
@@ -482,6 +483,25 @@ class _PlayerScreenState extends State<PlayerScreen>
     // A build without the filter refuses it, and the picture stays as it is
     final interlaced = await playerProperty(player, 'video-frame-info/interlaced') == 'yes';
     await setPlayerProperty(player, 'deinterlace', interlaced ? 'yes' : 'no');
+  }
+
+  /// Android's hardware decoder draws straight to the screen, and only what the device's chip
+  /// decodes. A codec the chip has no decoder for (MPEG-2, a channel captured off the air, on many
+  /// boxes and phones) mpv decodes in software instead, which that screen cannot show: the sound
+  /// plays over black. Then this viewing goes over to the software decoder by itself.
+  Future<void> _checkHardwarePicture() async {
+    if (!isAndroid || !widget.engine.hardware) return;
+    final session = _session;
+    // A radio has no picture to look for
+    if (!player.state.tracks.video.any((t) => t.id != 'auto' && t.id != 'no')) return;
+    // A moment after the start, not at it: the decoder is surely set up by then
+    await Future<void>.delayed(const Duration(seconds: 1));
+    if (!mounted || session != _session || !_started || !widget.engine.hardware) return;
+    final hwdec = await playerProperty(player, 'hwdec-current');
+    if (!mounted || session != _session || !widget.engine.hardware) return;
+    if (hwdec.startsWith('mediacodec')) return;
+    debugPrint('Player: the hardware decoder did not take the picture (hwdec "$hwdec"); software');
+    await _switchDecoder(false, auto: true);
   }
 
   /// Opens the item; [sameItem] for its next copy after one that did not start, or the same copy
@@ -649,6 +669,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Timer? _zap;
   var _decoderBusy = false;
+
+  /// The software decoder was taken by the app itself: the hardware showed no picture.
+  var _autoSoftware = false;
 
   @override
   void dispose() {
@@ -1078,7 +1101,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           ]),
         ),
         (l.audio, join([acodec, _channels(l, st.audioParams.channelCount), if (hz > 0) '${hz ~/ 1000} kHz'])),
-        (l.infoDecoder, hardware ? '${l.decoderHw} ($hwdec)' : (switched.isNotEmpty ? l.decoderSwAuto : l.decoderSw)),
+        (l.infoDecoder, hardware ? '${l.decoderHw} ($hwdec)' : (switched.isNotEmpty || _autoSoftware ? l.decoderSwAuto : l.decoderSw)),
         (l.infoBitrate, join([bits(vbits), bits(abits)])),
         (l.infoBuffer, '${(double.tryParse(cache) ?? 0).toStringAsFixed(1)} s'),
         (l.infoDropped, drops.isEmpty ? '0' : drops),
@@ -1155,11 +1178,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// The other decoder, now: a new player opens what plays where it was, with this session's
   /// speed, volume and boost; the old one lets go.
   /// Switches to the [hardware] decoder or the software one; says which is in use after (the one
-  /// before, when another switch was still going on).
-  Future<bool> _switchDecoder(bool hardware) async {
+  /// before, when another switch was still going on). [auto]: the app's own, as the hardware showed
+  /// no picture (see [_checkHardwarePicture]), which the stream info says.
+  Future<bool> _switchDecoder(bool hardware, {bool auto = false}) async {
     // One at a time: two at once would each let go of the same player and leave one playing unseen
     if (hardware == widget.engine.hardware || _decoderBusy) return widget.engine.hardware;
     _decoderBusy = true;
+    _autoSoftware = auto && !hardware;
     final st = player.state, at = st.position;
     final Player old;
     try {
