@@ -16,6 +16,12 @@ GitHub address the page links to is in `src/config.ts`.
 It is published at <https://andresayac.github.io/capy-tv/> by `.github/workflows/site.yml`, on
 each change to `site/` on `main`; a pull request that changes it is only built.
 
+`package.json` overrides `css-what` to 8.1.0, which fixes three advisories (GHSA-4x64-245j-54h4,
+GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff) that 7.0.0, the one svgo 4.1.0 asks for through
+Astro, has. Its only breaking change is being ESM-only, which svgo and css-select load either way
+on Node 20.19 or later; the built site and svgo's output were the same with both. Take the override
+out once svgo and css-select ask for css-what 8 themselves (`npm view svgo dependencies`).
+
 ## Screenshots and posters
 
 The page only shows made-up content, never a real provider's or a studio's artwork. `demo/` holds
