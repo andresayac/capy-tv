@@ -267,19 +267,18 @@ void main() {
       s.want(url);
       await s.bytes(url);
       s.unwant(url);
-      await settle();
+      await s.idle; // kept, and trimmed if it was to be
     }
 
-    // A download being finished renames its .part file meanwhile: one gone counts nothing
-    int size() => dir.listSync().whereType<File>().fold(0, (n, f) => n + f.statSync().size.clamp(0, 1 << 40));
+    int size() => dir.listSync().whereType<File>().fold(0, (n, f) => n + f.statSync().size);
+    // Its first look, done before it writes: one that saw an image it was writing would count that
+    // image twice, and trim with the second (as on a slow CI machine)
+    await s.idle;
     await show('http://posters.test/1.jpg');
     File('${dir.path}/stray').writeAsBytesSync(Uint8List(5000)); // put there behind its back
     await show('http://posters.test/2.jpg');
     expect(File('${dir.path}/stray').existsSync(), isTrue, reason: '800 bytes of its own: no need to look');
     await show('http://posters.test/3.jpg');
-    for (var i = 0; i < 40 && size() > 1000; i++) {
-      await settle();
-    }
     expect(size(), lessThanOrEqualTo(1000), reason: 'past 1100 of its own: looked, and trimmed');
   });
 

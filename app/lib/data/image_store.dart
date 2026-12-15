@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
@@ -69,6 +70,25 @@ class ImageStore {
   var _added = 0;
   Future<void>? _trimming;
 
+  /// What is being written to disk or trimmed now: the images being kept (with the trims they
+  /// start) and the first look at the folder.
+  final _diskWork = <Future<void>>{};
+
+  Future<void> _tracked(Future<void> work) {
+    _diskWork.add(work);
+    return work.whenComplete(() => _diskWork.remove(work));
+  }
+
+  /// Once the folder was first looked at and nothing is being written or trimmed (tests): what is
+  /// on the disk then is what the store left there, however slow the disk or the trim's isolate.
+  @visibleForTesting
+  Future<void> get idle async {
+    await _place;
+    while (_diskWork.isNotEmpty) {
+      await Future.wait(_diskWork.toList());
+    }
+  }
+
   static Duration Function() _stopwatch() {
     final watch = Stopwatch()..start();
     return () => watch.elapsed;
@@ -83,7 +103,7 @@ class ImageStore {
     try {
       final dir = await _directory();
       // Trimmed to nothing when there is no room now: what earlier days kept goes too
-      if (dir != null) unawaited(_trim(dir));
+      if (dir != null) unawaited(_tracked(_trim(dir)));
       if (diskBytes <= 0) return null;
       return dir;
     } on Object {
@@ -153,7 +173,7 @@ class ImageStore {
     await _turn(waiting);
     try {
       final bytes = await _download(url);
-      if (file != null) unawaited(_keep(file, bytes));
+      if (file != null) unawaited(_tracked(_keep(file, bytes)));
       return bytes;
     } finally {
       _running--;
