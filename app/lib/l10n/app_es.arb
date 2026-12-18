@@ -562,6 +562,8 @@
   "nextEpisodeIn": "Siguiente episodio en {seconds} s",
   "pictureInPicture": "Imagen en ventana",
   "pipBack": "Volver a la ventana",
+  "pipBackToPage": "Volver a la página",
+  "pipUnavailable": "Este navegador no tiene ventana pequeña para este vídeo",
   "sendTo": "Enviar a…",
   "noOtherDevices": "Ningún otro dispositivo tiene abierta esta cuenta de sincronización.",
   "deviceActive": "Activo ahora",

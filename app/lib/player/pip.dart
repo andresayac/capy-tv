@@ -1,14 +1,17 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
 
 import '../desktop_window.dart';
 import '../device.dart';
 import '../platform.dart';
+import 'movi_player.dart';
 
 /// Picture in picture: the player in a small window over other apps. On Android phones and tablets,
 /// Android's, by its button or by leaving the app while something plays; not on TVs, where a remote
 /// has no way to the window. On Windows the app's own window made small (DesktopWindow.enterMini),
-/// by its button or the P key.
+/// by its button or the P key. In a browser, the browser's own small window, by its button or the
+/// P key, while the page stays as it was (see movi_player_web.dart).
 abstract final class Pip {
   static const _channel = MethodChannel('iptv_player/pip');
 
@@ -26,7 +29,13 @@ abstract final class Pip {
   /// Whether the small window is the computer's own window (Windows), not Android's.
   static bool get desktop => isWindows && DesktopWindow.instance.ownTitleBar;
 
+  /// Whether the app itself is the small window while [active] (Android's, the computer's made
+  /// small): the player screen shows the picture alone then. In a browser the picture goes to a
+  /// window of its own, and the page stays as it was, controls and all.
+  static bool get appIsTheWindow => !isWeb;
+
   static Future<bool> supported() => _supported ??= () async {
+    if (isWeb) return browserPipSupported();
     if (desktop) return true;
     if (!isAndroid || isTv) return false;
     _channel.setMethodCallHandler((call) async {
@@ -51,9 +60,11 @@ abstract final class Pip {
       width != null && height != null && width > 0 && height > 0 ? width / height : 16 / 9;
 
   /// Opens the small window now, shaped like the picture. False when Android would not: switched
-  /// off for this app in its settings. [pause] and [play] name its button for screen readers.
-  static Future<bool> enter({int? width, int? height, String? pause, String? play}) async {
+  /// off for this app in its settings; or the browser, for what [player] plays (see
+  /// enterBrowserPip). [pause] and [play] name its button for screen readers.
+  static Future<bool> enter({required Player player, int? width, int? height, String? pause, String? play}) async {
     if (!await supported()) return false;
+    if (isWeb) return enterBrowserPip(player);
     if (desktop) {
       final ok = await DesktopWindow.instance.enterMini(_ratio(width, height));
       if (ok) active.value = true;
@@ -76,6 +87,7 @@ abstract final class Pip {
   /// computer).
   static Future<void> leave() async {
     if (!active.value) return;
+    if (isWeb) return leaveBrowserPip();
     if (desktop) {
       await DesktopWindow.instance.leaveMini();
       active.value = false;
@@ -102,7 +114,8 @@ abstract final class Pip {
     String? pause,
     String? play,
   }) async {
-    if (!await supported()) return;
+    // A browser opens its window only from a tap or a key: never on leaving the page
+    if (isWeb || !await supported()) return;
     if (desktop) {
       if (active.value && width != null && height != null && width > 0 && height > 0) {
         await DesktopWindow.instance.fitMini(_ratio(width, height));

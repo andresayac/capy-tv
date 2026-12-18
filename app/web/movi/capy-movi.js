@@ -273,6 +273,8 @@ class CapyMoviHost {
       el.addEventListener(name, (e) => {
         if (el !== this.el) return; // one that was let go
         if (name === 'statechange' && e.detail === 'buffering') this.waits++;
+        // Muted from its small window's own button or M key (see pip): the app's button follows
+        if (name === 'volumechange') this.muted = !!el.muted;
         if (name === 'timeupdate') {
           const now = performance.now();
           if (now - this.lastTimeSent < TIME_EVERY_MS) return;
@@ -302,6 +304,10 @@ class CapyMoviHost {
       const message = [d.title, d.message].filter(Boolean).join(': ') || 'error';
       this.errors.push(message);
       this.emit('error', { message });
+    });
+    // Its small window opened or closed by its own buttons there (see pip)
+    el.addEventListener('pipchange', () => {
+      if (el === this.el) this.emit('pip');
     });
 
     // What the last element already read of the file: its head, so the new one starts from there
@@ -350,7 +356,18 @@ class CapyMoviHost {
     const el = this.el;
     this.el = null;
     this.tracksSent = '';
+    // Its small window goes with it: the picture there is this element's canvas. The browser
+    // only opens one from a tap or a key, so the next element does not get it back by itself
+    const pip = el && el._pipWindow;
+    if (pip) {
+      try {
+        pip.close();
+      } catch (e) {
+        // Gone already
+      }
+    }
     if (el) el.remove();
+    if (pip) this.emit('pip');
   }
 
   /**
@@ -406,6 +423,110 @@ class CapyMoviHost {
     if (!el) return;
     el.removeAttribute('autoplay');
     el.pause();
+  }
+
+  /**
+   * Opens movi's own small window over the other windows, or closes it ([on] false): Document
+   * Picture-in-Picture, in Chrome and Edge on a computer. The picture goes there with movi's own
+   * controls, and the element shows that it is away. The browser opens it only from a tap or a
+   * key. Whether the window is as asked after.
+   */
+  async pip(on) {
+    const el = this.el;
+    const dpip = window.documentPictureInPicture;
+    if (!el || !dpip || typeof el.togglePiP !== 'function') return false;
+    if (!!el._pipWindow !== on) {
+      // movi asks for a window of the pixels' shape: the shape the picture has on the page is
+      // asked for instead. The page cannot change it once open: the tap that opened it is spent
+      const shape = on ? this.pipShape(el) : 0;
+      const request = dpip.requestWindow;
+      if (shape > 0) {
+        dpip.requestWindow = (o) =>
+          request.call(dpip, o && o.width > 0 && o.height > 0 ? CapyMoviHost.shaped(o, shape) : o);
+      }
+      try {
+        await el.togglePiP();
+      } finally {
+        if (shape > 0) delete dpip.requestWindow;
+      }
+    }
+    const win = el._pipWindow;
+    if (win && !win.capyWatched) {
+      win.capyWatched = true;
+      this.fitPip(el, win);
+      // Closed with its own ✕ or the browser's "back to tab": movi takes its picture back but says
+      // nothing, so it is said here, once movi has done so. Closed by pip(false), or by movi's own
+      // button there, it was said already
+      win.addEventListener('pagehide', () =>
+        setTimeout(() => {
+          if (el === this.el) this.emit('pip', { closed: true });
+        }, 0),
+      );
+    }
+    if (el === this.el) this.emit('pip');
+    return !!el._pipWindow === on;
+  }
+
+  /**
+   * The shape the picture has on the page where movi only fills its box (setFit 'fill'): the
+   * box's, which the app shaped (a TV channel's 16:9 sent as 720×480, the app's own shape). 0
+   * where movi keeps the picture's shape itself.
+   */
+  pipShape(el) {
+    if (this.fit !== 'fill') return 0;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? r.width / r.height : 0;
+  }
+
+  /** The size [o] that movi asks its small window for, made of [shape]. */
+  static shaped(o, shape) {
+    return shape >= 1 ? { ...o, height: Math.round(o.width / shape) } : { ...o, width: Math.round(o.height * shape) };
+  }
+
+  /**
+   * movi's small window made right for what plays. A live channel has nothing behind or ahead to
+   * go to: its bar, times and ±10 s go, and its arrow keys, which would move the element itself.
+   * A picture movi only fills its box with keeps the shape it has on the page, whatever the
+   * window's (the browser opens it as big as the last one). And the element's "bring back" under
+   * the app's controls goes, as nothing reaches it there: the app's own button does that.
+   */
+  fitPip(el, win) {
+    const doc = win.document;
+    if (CapyMoviHost.endless(this.source)) {
+      const style = doc.createElement('style');
+      style.textContent = '.pip-progress-row, .seek-back, .seek-fwd { display: none !important; }';
+      (doc.head || doc.body).appendChild(style);
+      // Before movi's own, on the document
+      win.addEventListener(
+        'keydown',
+        (e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopImmediatePropagation();
+        },
+        true,
+      );
+    }
+    // Drawn to fill a box of that shape, which the window's style fits in it (object-fit
+    // contain), in the middle, the subtitles with it. After movi's own, on each change of size,
+    // which would fill the window
+    const shape = this.pipShape(el);
+    if (shape > 0) {
+      const style = doc.createElement('style');
+      style.textContent =
+        'html, body { height: 100% !important; }' +
+        '.movi-subtitle-overlay { top: 50% !important; left: 50% !important; transform: translate(-50%, -50%) !important; }';
+      (doc.head || doc.body).appendChild(style);
+      const keep = () => {
+        let w = win.innerWidth, h = win.innerHeight;
+        if (el._pipWindow !== win || !el.player || !(w > 0 && h > 0)) return;
+        if (w / h > shape) w = Math.round(h * shape);
+        else h = Math.round(w / shape);
+        el.player.resizeCanvas(w, h);
+      };
+      win.addEventListener('resize', keep);
+      keep();
+    }
+    const back = el.pipPlaceholder && el.pipPlaceholder.querySelector('button');
+    if (back) back.style.display = 'none';
   }
 
   /** Whether [source] reads a live channel: one .ts that never ends, read as it comes. */
@@ -553,6 +674,7 @@ class CapyMoviHost {
       w: el ? el.videoWidth || 0 : 0,
       h: el ? el.videoHeight || 0 : 0,
       dar: this.shape(el),
+      pip: !!(el && el._pipWindow),
       volume: this.volume,
       muted: this.muted,
       rate: el ? el.playbackRate || this.rate : this.rate,

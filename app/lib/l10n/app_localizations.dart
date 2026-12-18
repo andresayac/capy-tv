@@ -3422,6 +3422,18 @@ abstract class AppLocalizations {
   /// **'Back to the window'**
   String get pipBack;
 
+  /// No description provided for @pipBackToPage.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to the page'**
+  String get pipBackToPage;
+
+  /// No description provided for @pipUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This browser has no small window for this video'**
+  String get pipUnavailable;
+
   /// No description provided for @sendTo.
   ///
   /// In en, this message translates to:

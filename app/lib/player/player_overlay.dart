@@ -472,7 +472,11 @@ extension _PlayerOverlay on _PlayerScreenState {
                             ],
                             if (canSend(ref: _item.ref, item: _item))
                               _RoundButton(icon: Icons.cast_rounded, tooltip: l.sendTo, onTap: _sendTo),
-                            if (_pip)
+                            // In a browser the page stays while the picture is away: the same
+                            // button brings it back
+                            if (_pip && isWeb && Pip.active.value)
+                              _RoundButton(icon: Icons.open_in_full_rounded, tooltip: l.pipBackToPage, onTap: Pip.leave)
+                            else if (_pip && browserPipFor(player))
                               _RoundButton(
                                 icon: Icons.picture_in_picture_alt_rounded,
                                 tooltip: l.pictureInPicture,

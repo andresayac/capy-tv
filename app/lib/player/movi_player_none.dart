@@ -19,6 +19,18 @@ Media moviLiveMedia({required String ts, required String hls, Map<String, String
 /// Never: mpv plays everything.
 bool playsLiveInMovi(Player player) => false;
 
+/// No browser here: the small window is Android's or the computer's own (see Pip).
+bool browserPipSupported() => false;
+
+/// Here [Pip.supported] alone says.
+bool browserPipFor(Player player) => true;
+
+/// No browser here.
+Future<bool> enterBrowserPip(Player player) async => false;
+
+/// No browser here.
+Future<void> leaveBrowserPip() async {}
+
 /// The picture: media_kit's Video widget, [video], as it is.
 class MoviPicture extends StatelessWidget {
   const MoviPicture({super.key, required this.player, required this.video, required this.fit, this.aspect});

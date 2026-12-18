@@ -20,6 +20,9 @@
 // captured off the air, which no browser decodes and hls.js leaves out. The player screen asks for
 // it with [moviLiveMedia]: movi reads the channel's endless .ts and decodes the picture itself, in
 // software. If movi cannot open it, the <video> plays the HLS again, sound only, as before.
+//
+// Picture in picture (see pip.dart) is the browser's own small window for the <video>, and movi's
+// for its canvas (Document Picture-in-Picture, with movi's controls there).
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
@@ -29,6 +32,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+
+import 'pip.dart';
 
 @JS('document.createElement')
 external JSObject _createElement(JSString tag);
@@ -71,6 +76,41 @@ bool playsLiveInMovi(Player player) {
   final p = player.platform;
   return p is CapyWebPlayer && p.moviActive.value && p._liveHls != null;
 }
+
+/// Whether this browser has a small window of its own for a picture, over the other windows (see
+/// [Pip]): the <video>'s in Chrome, Edge and Safari, and for what movi plays its Document
+/// Picture-in-Picture window, in Chrome and Edge on a computer. Not Firefox, which has none to ask
+/// for.
+bool browserPipSupported() => _videoPipEnabled() || _moviPipEnabled();
+
+/// Whether what [player] plays now can go to the small window: what movi plays only where its own
+/// window opens.
+bool browserPipFor(Player player) {
+  final p = player.platform;
+  if (p is! CapyWebPlayer) return false;
+  return p.moviActive.value ? _moviPipEnabled() : _videoPipEnabled();
+}
+
+/// Opens [player]'s small window; false where the browser would not (see [CapyWebPlayer.enterPip]).
+Future<bool> enterBrowserPip(Player player) async {
+  final p = player.platform;
+  return p is CapyWebPlayer && await p.enterPip();
+}
+
+/// Closes the small window, its picture back in the page.
+Future<void> leaveBrowserPip() async => CapyWebPlayer._inPip?.leavePip();
+
+JSObject get _document => globalContext.getProperty<JSObject>('document'.toJS);
+
+bool _videoPipEnabled() {
+  if (_document.getProperty<JSAny?>('pictureInPictureEnabled'.toJS).dartify() == true) return true;
+  // Safari's own way, where the standard one is not there
+  final type = globalContext.getProperty<JSObject?>('HTMLVideoElement'.toJS);
+  final proto = type?.getProperty<JSObject?>('prototype'.toJS);
+  return proto != null && proto.has('webkitSetPresentationMode');
+}
+
+bool _moviPipEnabled() => globalContext.has('documentPictureInPicture');
 
 /// The picture of [player]: movi's container while it plays a file, [video] otherwise.
 /// [fit] is the app's picture fit ("contain", "cover", "fill", or a shape such as "16:9", whose
@@ -154,6 +194,7 @@ class CapyWebPlayer extends PlatformPlayer {
     _listener = ((JSObject e) => _onCapy(e)).toJS;
     _container.callMethod('addEventListener'.toJS, 'capy'.toJS, _listener);
     _forwardVideo();
+    unawaited(_watchVideoPip());
     _video.waitForPlayerInitialization.then((_) {
       if (!completer.isCompleted) completer.complete();
     });
@@ -249,6 +290,121 @@ class CapyWebPlayer extends PlatformPlayer {
   }
 
   // -------------------------------------------------------------------------------------------
+  // Picture in picture (see Pip): the <video> in the browser's small window, or movi's canvas in
+  // its own (Document Picture-in-Picture), which takes movi's controls there too
+
+  /// The player whose picture is in a small window now.
+  static CapyWebPlayer? _inPip;
+
+  var _videoPip = false, _moviPip = false;
+  var _leavingVideoPip = false; // closed by the app, not by its viewer
+
+  /// The <video>, once media_kit has made it: its Video widget finds it the same way.
+  JSObject? _videoElement;
+
+  /// Opens the small window: movi's while movi plays, the <video>'s otherwise. False where the
+  /// browser would not: no such window here for this player (movi's outside Chrome and Edge on a
+  /// computer), not asked by a tap or a key, or nothing to show yet.
+  Future<bool> enterPip() async {
+    try {
+      if (moviActive.value) {
+        final host = _host;
+        if (host == null || !_moviPipEnabled()) return false;
+        return (await host.callMethod<JSPromise<JSBoolean>>('pip'.toJS, true.toJS).toDart).toDart;
+      }
+      final video = _videoElement;
+      if (video == null) return false;
+      if (_document.getProperty<JSAny?>('pictureInPictureEnabled'.toJS).dartify() == true) {
+        await video.callMethod<JSPromise<JSAny?>>('requestPictureInPicture'.toJS).toDart;
+        return true;
+      }
+      if (video.has('webkitSetPresentationMode')) {
+        video.callMethod('webkitSetPresentationMode'.toJS, 'picture-in-picture'.toJS);
+        return true;
+      }
+    } on Object catch (e) {
+      debugPrint('picture in picture: not opened ($e)');
+    }
+    return false;
+  }
+
+  /// Closes the small window, its picture back in the page.
+  Future<void> leavePip() async {
+    try {
+      if (_moviPip) await _host?.callMethod<JSPromise<JSBoolean>>('pip'.toJS, false.toJS).toDart;
+      if (_videoPip) await _leaveVideoPip();
+    } on Object catch (e) {
+      debugPrint('picture in picture: not closed ($e)');
+    }
+  }
+
+  Future<void> _leaveVideoPip() async {
+    final video = _videoElement;
+    if (!_videoPip || video == null) return;
+    _leavingVideoPip = true;
+    try {
+      final inPip = _document.getProperty<JSAny?>('pictureInPictureElement'.toJS);
+      if (inPip.strictEquals(video).toDart) {
+        await _document.callMethod<JSPromise<JSAny?>>('exitPictureInPicture'.toJS).toDart;
+      } else if (video.getProperty<JSAny?>('webkitPresentationMode'.toJS).dartify() == 'picture-in-picture') {
+        video.callMethod('webkitSetPresentationMode'.toJS, 'inline'.toJS);
+      }
+    } finally {
+      _leavingVideoPip = false;
+    }
+  }
+
+  Future<void> _watchVideoPip() async {
+    await _video.waitForPlayerInitialization;
+    final id = await _video.handle;
+    final instances = globalContext.getProperty<JSObject?>(r'$com.alexmercerind.media_kit.instances'.toJS);
+    final video = instances?.getProperty<JSObject?>(id.toJS);
+    if (video == null || _disposed) return;
+    _videoElement = video;
+    void on(String name, void Function() then) =>
+        video.callMethod('addEventListener'.toJS, name.toJS, ((JSAny _) => then()).toJS);
+    on('enterpictureinpicture', () => _setVideoPip(true));
+    on('leavepictureinpicture', () => _setVideoPip(false));
+    // Safari's own way, on an iPhone
+    on('webkitpresentationmodechanged', () {
+      _setVideoPip(video.getProperty<JSAny?>('webkitPresentationMode'.toJS).dartify() == 'picture-in-picture');
+    });
+  }
+
+  void _setVideoPip(bool on) {
+    if (_videoPip == on) return;
+    _videoPip = on;
+    _tellPip(closed: !on && !_leavingVideoPip);
+  }
+
+  void _setMoviPip(bool on, {bool closed = false}) {
+    if (_moviPip == on) return;
+    _moviPip = on;
+    _tellPip(closed: closed);
+  }
+
+  /// Keeps [Pip.active] in step. A window its viewer closed while away from the page (on another
+  /// tab, another program) is done watching for now, as Android's: the player screen pauses then.
+  /// Closed with the browser's "back to tab" the page is on screen again, and it plays on.
+  void _tellPip({bool closed = false}) {
+    final on = _videoPip || _moviPip;
+    if (on) {
+      _inPip = this;
+      Pip.active.value = true;
+      return;
+    }
+    if (!identical(_inPip, this)) return;
+    _inPip = null;
+    Pip.active.value = false;
+    if (!closed) return;
+    // "Back to tab" brings the page back a moment after the window has gone
+    Future<void>.delayed(const Duration(milliseconds: 400), () {
+      if (_disposed || _document.getProperty<JSAny?>('hidden'.toJS).dartify() != true) return;
+      Pip.onClosed?.call();
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------
   // Opening
 
   /// movi's host, once its script has loaded; null where it did not (no WebCodecs, an old
@@ -307,7 +463,9 @@ class CapyWebPlayer extends PlatformPlayer {
     if (session != _session || _disposed) return;
     if (host == null) return _openVideo(_videoMedia(media), play: play);
 
-    // movi: the <video> lets go first, and nothing it says from now on counts
+    // movi: the <video> lets go first, and nothing it says from now on counts. Its small window
+    // too: movi's own opens only from a tap or a key
+    unawaited(_leaveVideoPip().catchError((Object _) {}));
     moviActive.value = true;
     if (_video.state.playlist.medias.isNotEmpty) await _video.stop();
     _reset(Playlist([media]));
@@ -338,7 +496,8 @@ class CapyWebPlayer extends PlatformPlayer {
   }
 
   Future<void> _openVideo(Media media, {required bool play}) async {
-    _host?.callMethod('close'.toJS);
+    _host?.callMethod('close'.toJS); // its small window with it
+    _setMoviPip(false);
     moviActive.value = false;
     _reset(Playlist([media]));
     if (_video.state.volume != _volume) await _video.setVolume(_volume);
@@ -385,6 +544,9 @@ class CapyWebPlayer extends PlatformPlayer {
     final type = d['type'] as String? ?? '';
     final s = d['state'] as String? ?? 'idle';
 
+    if (d['pip'] case final bool pip) _setMoviPip(pip, closed: d['closed'] == true);
+    // Said between two elements, maybe: nothing else in it is the film's
+    if (type == 'pip') return;
     if (type == 'subtitle') {
       // The cue on screen now, its lines as lines; '' for none
       final text = d['subtitle'] as String? ?? '';
@@ -747,7 +909,8 @@ class CapyWebPlayer extends PlatformPlayer {
     _media = null;
     _liveHls = null;
     if (moviActive.value) {
-      _call('close');
+      _call('close'); // its small window with it
+      _setMoviPip(false);
       _reset(const Playlist([]));
       return;
     }
@@ -757,6 +920,9 @@ class CapyWebPlayer extends PlatformPlayer {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    if (_videoPip) unawaited(_leaveVideoPip().catchError((Object _) {}));
+    _videoPip = _moviPip = false;
+    _tellPip();
     _disposed = true;
     _session++;
     _call('close');

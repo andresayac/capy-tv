@@ -111,9 +111,19 @@ play/pause button. Not on TVs, where a remote has no way to it. On Windows the s
 **P**) makes the app's own window small, in a corner of its screen, shaped like the picture and
 over the other programs: dragged from anywhere it moves, and the pointer over it shows play/pause,
 *Back to the window* and close. A double click, Esc or *Back to the window* bring the window back as
-it was (maximized or in full screen, if it was); close does too, paused. Code:
-`app/lib/player/pip.dart`, `app/lib/player/player_system.dart`, `MainActivity.kt`, and on Windows
-`DesktopWindow.enterMini` in `app/lib/desktop_window.dart`.
+it was (maximized or in full screen, if it was); close does too, paused.
+
+In a **browser** the same button (or **P**) opens the browser's own small window, over the other
+windows, while the page keeps its controls; the button then says *Back to the page*. What the
+browser plays goes there in Chrome, Edge and Safari. A channel or film in movi goes to movi's own
+window, in Chrome and Edge on a computer only, with play/pause, mute and, for a film, its bar and
+±10 s; it keeps the shape the picture has on the page (a 16:9 channel sent as 720×480 too). Firefox
+has neither, and the button is not there. A browser opens the window only from a click or a key,
+never on leaving the page. Closing it goes back to the page, and pauses if the page is out of
+sight. Changing channel, or movi opening what plays again (a dropped connection), closes movi's
+window. Code: `app/lib/player/pip.dart`, `app/lib/player/player_system.dart`, `MainActivity.kt`,
+on Windows `DesktopWindow.enterMini` in `app/lib/desktop_window.dart`, and in a browser
+`app/lib/player/movi_player_web.dart` and `pip` in `app/web/movi/capy-movi.js`.
 
 ## Keeping the sound in the background
 

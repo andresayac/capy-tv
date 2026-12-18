@@ -1968,6 +1968,12 @@ class AppLocalizationsEs extends AppLocalizations {
   String get pipBack => 'Volver a la ventana';
 
   @override
+  String get pipBackToPage => 'Volver a la página';
+
+  @override
+  String get pipUnavailable => 'Este navegador no tiene ventana pequeña para este vídeo';
+
+  @override
   String get sendTo => 'Enviar a…';
 
   @override

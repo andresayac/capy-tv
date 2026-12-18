@@ -1204,6 +1204,8 @@
   },
   "pictureInPicture": "Picture in picture",
   "pipBack": "Back to the window",
+  "pipBackToPage": "Back to the page",
+  "pipUnavailable": "This browser has no small window for this video",
   "sendTo": "Send to…",
   "noOtherDevices": "No other device is signed in to this sync account.",
   "deviceActive": "Active now",

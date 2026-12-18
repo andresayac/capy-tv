@@ -744,7 +744,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     sayStopped(this);
     final fullscreen = _fullscreen;
     unawaited(() async {
-      if (Pip.desktop) await Pip.leave();
+      if (Pip.desktop || isWeb) await Pip.leave();
       if (fullscreen) await DesktopWindow.instance.setFullScreen(false);
     }());
     _focus.dispose();
@@ -875,17 +875,24 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _enterPip() async {
     final st = player.state, l = context.l10n;
     final ok = await Pip.enter(
+      player: player,
       width: st.videoParams.dw ?? st.width,
       height: st.videoParams.dh ?? st.height,
       pause: l.pause,
       play: l.play,
     );
-    // Only Android has a setting that refuses it
-    if (!ok && mounted && !Pip.desktop) _tell(l.pipOff);
+    // Android has a setting that refuses it; a browser may not have a window for what plays
+    if (!ok && mounted && !Pip.desktop) _tell(isWeb ? l.pipUnavailable : l.pipOff);
   }
+
+  /// Whether this screen is the small window now, showing the picture alone: not in a browser,
+  /// where the picture has a window of its own and the page stays as it was.
+  bool get _shrunk => Pip.active.value && Pip.appIsTheWindow;
 
   void _onPip() {
     if (!mounted) return;
+    // In a browser only the button changes (see _shrunk)
+    if (!Pip.appIsTheWindow) return setState(() {});
     setState(() => _visible = false); // the small window shows the picture alone; back, the controls are hidden
     // Its button went with the controls: the keys (a computer's Esc, P, Space) are the player's
     _focus.requestFocus();
@@ -1344,11 +1351,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (k == LogicalKeyboardKey.mediaTrackPrevious) return _handled(() => _go(-1));
     if (k == LogicalKeyboardKey.contextMenu) return _handled(_openTracks); // the ☰ button: audio and subtitles
     // The computer's small window: Esc and F bring the window back as it was (in full screen if
-    // it was); P makes it small and back
+    // it was); P makes it small and back, and in a browser puts the picture in its window and back
     if (Pip.desktop && Pip.active.value && (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.keyF)) {
       return _handled(Pip.leave);
     }
-    if (k == LogicalKeyboardKey.keyP && _pip && Pip.desktop) {
+    if (k == LogicalKeyboardKey.keyP && _pip && (Pip.desktop || isWeb)) {
       return _handled(() => Pip.active.value ? Pip.leave() : _enterPip());
     }
     if (k == LogicalKeyboardKey.keyF) return _handled(() => _setFullscreen(!_fullscreen));
@@ -1611,7 +1618,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                         32,
                         0,
                         32,
-                        (_visible && !Pip.active.value ? (big ? 170 : 150) : 44) +
+                        (_visible && !_shrunk ? (big ? 170 : 150) : 44) +
                             MediaQuery.sizeOf(context).height * (settings?.subtitleLift ?? 0) / 100,
                       ),
                     ),
@@ -1668,7 +1675,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (_resumedFrom != null && !Pip.active.value)
+                if (_resumedFrom != null && !_shrunk)
                   Positioned(
                     left: 0,
                     right: 0,
@@ -1698,7 +1705,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (_info && _details.isNotEmpty && !_stopped && !Pip.active.value)
+                if (_info && _details.isNotEmpty && !_stopped && !_shrunk)
                   Positioned(
                     left: 0,
                     top: 0,
@@ -1758,7 +1765,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             ),
                     ),
                   ),
-                if (!_locked && !_stopped && !Pip.active.value)
+                if (!_locked && !_stopped && !_shrunk)
                   IgnorePointer(
                     ignoring: !_visible,
                     child: AnimatedOpacity(
@@ -1768,7 +1775,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       child: TickerMode(enabled: _visible, child: _overlay(st, big)),
                     ),
                   ),
-                if (!_stopped && !_failed && !Pip.active.value && _introOffered(st))
+                if (!_stopped && !_failed && !_shrunk && _introOffered(st))
                   Positioned(
                     right: 0,
                     bottom: 0,
@@ -1781,7 +1788,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (!_stopped && !_failed && !Pip.active.value && _nextOffered(st))
+                if (!_stopped && !_failed && !_shrunk && _nextOffered(st))
                   Positioned(
                     right: 0,
                     bottom: 0,

@@ -1933,6 +1933,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pipBack => 'Back to the window';
 
   @override
+  String get pipBackToPage => 'Back to the page';
+
+  @override
+  String get pipUnavailable => 'This browser has no small window for this video';
+
+  @override
   String get sendTo => 'Send to…';
 
   @override
