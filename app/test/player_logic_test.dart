@@ -1,6 +1,7 @@
 // The player screen's own logic, with a player that does as each test says (support/fake_player):
 // another copy when one does not open, a frozen channel opened again, a film resumed where it was
-// left, the next episode at the end of one.
+// left, the next episode at the end of one, and what a tap or a click on the picture does.
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -120,5 +121,62 @@ void main() {
     fake.end();
     await _wait(t, const Duration(seconds: 3));
     expect([for (final m in fake.opened) m.uri], ['http://x/series/e1.mkv', 'http://x/series/e2.mkv']);
+  });
+
+  group('a tap on the picture', () {
+    final film = [PlayItem(url: 'http://x/movie/5.mkv', title: 'A Film', ref: MediaRef.movie(_film))];
+    Finder labelled(String label) => find.byWidgetPredicate((w) => w is Semantics && w.properties.label == label);
+    final pause = labelled('Pause');
+    final back10 = labelled('Back 10 seconds');
+
+    /// Lets the controls hide by themselves, the film playing on.
+    Future<void> untilHidden(WidgetTester t, FakePlayer fake) async {
+      for (var s = 2; s < 9; s++) {
+        fake.moveTo(Duration(seconds: s));
+        await t.pump(const Duration(seconds: 1));
+      }
+      await t.pump(const Duration(milliseconds: 500)); // their fade
+      expect(pause.hitTestable(), findsNothing, reason: 'hidden');
+    }
+
+    setUp(() => isTv = false);
+
+    testWidgets('shows the controls at once, and one on pause soon after pauses', (t) async {
+      final fake = await _play(t, film);
+      await untilHidden(t, fake);
+      await t.tapAt(t.getCenter(pause));
+      await t.pump(const Duration(milliseconds: 50));
+      expect(pause.hitTestable(), findsOneWidget, reason: 'no wait for a second tap');
+      await t.tapAt(t.getCenter(pause));
+      await t.pump(const Duration(milliseconds: 50));
+      expect(fake.state.playing, isFalse);
+    });
+
+    testWidgets('between the buttons keeps the controls, and away from them hides them', (t) async {
+      final fake = await _play(t, film);
+      final gap = Offset((t.getRect(back10).right + t.getRect(pause).left) / 2, t.getCenter(pause).dy);
+      await t.tapAt(gap);
+      await t.pump(const Duration(seconds: 1));
+      expect(pause.hitTestable(), findsOneWidget, reason: 'a tap that missed play');
+      expect(fake.state.playing, isTrue);
+      await t.tapAt(Offset(t.getRect(back10).left - 120, t.getCenter(pause).dy));
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(pause.hitTestable(), findsNothing);
+    });
+
+    testWidgets('with a mouse plays or pauses, but a double click does not', (t) async {
+      final fake = await _play(t, film);
+      final picture = Offset(t.getRect(back10).left - 120, t.getCenter(pause).dy);
+      await t.tapAt(picture, kind: PointerDeviceKind.mouse);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(fake.state.playing, isFalse);
+      await t.tapAt(picture, kind: PointerDeviceKind.mouse);
+      await t.pump(const Duration(milliseconds: 100));
+      await t.tapAt(picture, kind: PointerDeviceKind.mouse);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(fake.state.playing, isFalse, reason: 'a double click is full screen');
+      await t.pump(const Duration(seconds: 3)); // what it noted of the stream gets saved
+    });
   });
 }

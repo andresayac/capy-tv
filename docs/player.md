@@ -98,6 +98,11 @@ channel to a Chromecast, whose relay runs in the app. Code: `app/lib/player/reco
 
 ## Touch gestures
 
+A **tap** on the picture shows the controls at once, and another hides them; one that misses a
+button, between the buttons or beside them, leaves them up. They hide by themselves after five
+seconds of playing (longer if Settings says so). With a **mouse** a click on the picture plays or
+pauses instead, as in a browser's player, and a double click is full screen.
+
 On touch screens a finger **up or down** on the left half sets the screen's brightness (the
 system's comes back on leaving the player), on the right half the volume; **sideways** it seeks, a
 swipe across the screen being a minute and a half. Double tap on either side skips ten seconds.

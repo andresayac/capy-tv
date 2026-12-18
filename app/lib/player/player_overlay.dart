@@ -326,34 +326,41 @@ extension _PlayerOverlay on _PlayerScreenState {
           top: 0,
           left: 0,
           right: 0,
-          child: SafeArea(
-            child: Padding(padding: EdgeInsets.fromLTRB(side, 12, side, 0), child: _topBar(st, big)),
+          child: _keepUp(
+            SafeArea(
+              child: Padding(padding: EdgeInsets.fromLTRB(side, 12, side, 0), child: _topBar(st, big)),
+            ),
           ),
         ),
         // Center: −10 · play/pause · +10 (the "unavailable" panel takes its place)
         if (!_failed)
           Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!_live || _item.isLive)
-                  _CircleButton(
-                    icon: Icons.replay_10_rounded,
-                    label: l.back10,
-                    size: big ? 64 : 52,
-                    onTap: () => _seekBy(-_skip),
-                  ),
-                SizedBox(width: big ? 48 : 28),
-                _PlayButton(playing: st.playing, size: big ? 96 : 76, onTap: _togglePlay, focusNode: _playFocus),
-                SizedBox(width: big ? 48 : 28),
-                if (!_live || _late)
-                  _CircleButton(
-                    icon: Icons.forward_10_rounded,
-                    label: l.forward10,
-                    size: big ? 64 : 52,
-                    onTap: () => _seekBy(_skip),
-                  ),
-              ],
+            child: _keepUp(
+              Padding(
+                padding: EdgeInsets.all(big ? 24 : 16),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!_live || _item.isLive)
+                      _CircleButton(
+                        icon: Icons.replay_10_rounded,
+                        label: l.back10,
+                        size: big ? 64 : 52,
+                        onTap: () => _seekBy(-_skip),
+                      ),
+                    SizedBox(width: big ? 48 : 28),
+                    _PlayButton(playing: st.playing, size: big ? 96 : 76, onTap: _togglePlay, focusNode: _playFocus),
+                    SizedBox(width: big ? 48 : 28),
+                    if (!_live || _late)
+                      _CircleButton(
+                        icon: Icons.forward_10_rounded,
+                        label: l.forward10,
+                        size: big ? 64 : 52,
+                        onTap: () => _seekBy(_skip),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
         // Bottom: progress, then this title's controls on the left and the picture's and sound's on
@@ -362,154 +369,169 @@ extension _PlayerOverlay on _PlayerScreenState {
           left: 0,
           right: 0,
           bottom: 0,
-          child: SafeArea(
-            minimum: EdgeInsets.fromLTRB(side, 0, side, big ? 22 : 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!_live)
+          child: _keepUp(
+            SafeArea(
+              minimum: EdgeInsets.fromLTRB(side, 0, side, big ? 22 : 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!_live)
+                    Row(
+                      children: [
+                        _Time(_fmt(pos)),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: _ProgressBar(
+                            position: pos,
+                            duration: st.duration,
+                            buffered: st.position + st.buffer,
+                            onDrag: (t) {
+                              _update(() => _drag = t);
+                              _poke();
+                            },
+                            onSeek: (t) {
+                              _seekTo(t);
+                              _update(() => _drag = null);
+                              _poke();
+                            },
+                            onKeySkip: _seekBy,
+                            touch: _touch,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        // The length, or what is left of it; the space around it takes a finger too
+                        Semantics(
+                          button: true,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _update(() => _showLeft = !_showLeft),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              child: _Time(_showLeft ? '−${_fmt(st.duration - pos)}' : _fmt(st.duration)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
-                      _Time(_fmt(pos)),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: _ProgressBar(
-                          position: pos,
-                          duration: st.duration,
-                          buffered: st.position + st.buffer,
-                          onDrag: (t) {
-                            _update(() => _drag = t);
-                            _poke();
+                      if ((widget.library, _item.ref) case (final library?, final ref?)
+                          when ref.kind == MediaKind.movie || ref.kind == MediaKind.live)
+                        _RoundButton(
+                          icon: library.isFavorite(ref) ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                          tooltip: library.isFavorite(ref) ? l.inMyList : l.myList,
+                          onTap: () async {
+                            await library.toggleFavorite(ref);
+                            if (mounted) _update(() {});
                           },
-                          onSeek: (t) {
-                            _seekTo(t);
-                            _update(() => _drag = null);
-                            _poke();
-                          },
-                          onKeySkip: _seekBy,
-                          touch: _touch,
                         ),
+                      if (widget.items.length > 1)
+                        _RoundButton(
+                          icon: Icons.playlist_play_rounded,
+                          tooltip: _item.isLive ? l.playerChannels : l.playerEpisodes,
+                          onTap: _openList,
+                        ),
+                      if (!_item.isLive && _hasNext)
+                        _RoundButton(
+                          icon: Icons.skip_next_rounded,
+                          text: big ? l.nextEpisode : null,
+                          tooltip: l.nextEpisode,
+                          onTap: () => _go(1),
+                        ),
+                      _RoundButton(
+                        icon: st.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                        tooltip: l.mute,
+                        onTap: _toggleMute,
                       ),
-                      const SizedBox(width: 6),
-                      // The length, or what is left of it; the space around it takes a finger too
-                      Semantics(
-                        button: true,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _update(() => _showLeft = !_showLeft),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            child: _Time(_showLeft ? '−${_fmt(st.duration - pos)}' : _fmt(st.duration)),
+                      if (!_mobile && MediaQuery.sizeOf(context).width >= 760)
+                        SizedBox(
+                          width: 110,
+                          child: Slider(
+                            value: st.volume.clamp(0, 100),
+                            max: 100,
+                            onChanged: (v) => setAudioVolume(player, v),
+                          ),
+                        ),
+                      // A narrow window: what does not fit scrolls rather than falling off the edge
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          reverse: true,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!_live) _RoundButton(text: '${_rate(st.rate)}x', tooltip: l.speed, onTap: _openSpeed),
+                              _RoundButton(text: _fitLabel(l, _fit), tooltip: l.pictureFit, onTap: _nextFit),
+                              _RoundButton(
+                                icon: Icons.subtitles_outlined,
+                                tooltip: l.audioAndSubtitles,
+                                onTap: _openTracks,
+                              ),
+                              if (_item.isLive) ...[
+                                _RoundButton(
+                                  icon: _recording != null
+                                      ? Icons.stop_circle_outlined
+                                      : Icons.fiber_manual_record_outlined,
+                                  tooltip: _recording != null ? l.stopRecording : l.record,
+                                  onTap: _toggleRecording,
+                                ),
+                                _RoundButton(
+                                  icon: Icons.grid_view_rounded,
+                                  tooltip: l.multiview,
+                                  onTap: _openMultiview,
+                                ),
+                              ],
+                              if (canSend(ref: _item.ref, item: _item))
+                                _RoundButton(icon: Icons.cast_rounded, tooltip: l.sendTo, onTap: _sendTo),
+                              // In a browser the page stays while the picture is away: the same
+                              // button brings it back
+                              if (_pip && isWeb && Pip.active.value)
+                                _RoundButton(
+                                  icon: Icons.open_in_full_rounded,
+                                  tooltip: l.pipBackToPage,
+                                  onTap: Pip.leave,
+                                )
+                              else if (_pip && browserPipFor(player))
+                                _RoundButton(
+                                  icon: Icons.picture_in_picture_alt_rounded,
+                                  tooltip: l.pictureInPicture,
+                                  onTap: _enterPip,
+                                ),
+                              if (_mobile && !isTv) // a touch screen
+                                // Not with a screen reader: its way out shows for three seconds only
+                                if (!MediaQuery.accessibleNavigationOf(context))
+                                  _RoundButton(icon: Icons.lock_outline_rounded, tooltip: l.lockControls, onTap: _lock),
+                              _RoundButton(
+                                icon: Icons.settings_outlined,
+                                tooltip: l.playerSettings,
+                                onTap: _openSettings,
+                              ),
+                              if (!_mobile)
+                                _RoundButton(
+                                  icon: _fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                                  tooltip: l.fullScreen,
+                                  onTap: () => _setFullscreen(!_fullscreen),
+                                ),
+                            ],
                           ),
                         ),
                       ),
                     ],
                   ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    if ((widget.library, _item.ref) case (final library?, final ref?)
-                        when ref.kind == MediaKind.movie || ref.kind == MediaKind.live)
-                      _RoundButton(
-                        icon: library.isFavorite(ref) ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                        tooltip: library.isFavorite(ref) ? l.inMyList : l.myList,
-                        onTap: () async {
-                          await library.toggleFavorite(ref);
-                          if (mounted) _update(() {});
-                        },
-                      ),
-                    if (widget.items.length > 1)
-                      _RoundButton(
-                        icon: Icons.playlist_play_rounded,
-                        tooltip: _item.isLive ? l.playerChannels : l.playerEpisodes,
-                        onTap: _openList,
-                      ),
-                    if (!_item.isLive && _hasNext)
-                      _RoundButton(
-                        icon: Icons.skip_next_rounded,
-                        text: big ? l.nextEpisode : null,
-                        tooltip: l.nextEpisode,
-                        onTap: () => _go(1),
-                      ),
-                    _RoundButton(
-                      icon: st.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                      tooltip: l.mute,
-                      onTap: _toggleMute,
-                    ),
-                    if (!_mobile && MediaQuery.sizeOf(context).width >= 760)
-                      SizedBox(
-                        width: 110,
-                        child: Slider(
-                          value: st.volume.clamp(0, 100),
-                          max: 100,
-                          onChanged: (v) => setAudioVolume(player, v),
-                        ),
-                      ),
-                    // A narrow window: what does not fit scrolls rather than falling off the edge
-                    Expanded(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        reverse: true,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (!_live) _RoundButton(text: '${_rate(st.rate)}x', tooltip: l.speed, onTap: _openSpeed),
-                            _RoundButton(text: _fitLabel(l, _fit), tooltip: l.pictureFit, onTap: _nextFit),
-                            _RoundButton(
-                              icon: Icons.subtitles_outlined,
-                              tooltip: l.audioAndSubtitles,
-                              onTap: _openTracks,
-                            ),
-                            if (_item.isLive) ...[
-                              _RoundButton(
-                                icon: _recording != null
-                                    ? Icons.stop_circle_outlined
-                                    : Icons.fiber_manual_record_outlined,
-                                tooltip: _recording != null ? l.stopRecording : l.record,
-                                onTap: _toggleRecording,
-                              ),
-                              _RoundButton(icon: Icons.grid_view_rounded, tooltip: l.multiview, onTap: _openMultiview),
-                            ],
-                            if (canSend(ref: _item.ref, item: _item))
-                              _RoundButton(icon: Icons.cast_rounded, tooltip: l.sendTo, onTap: _sendTo),
-                            // In a browser the page stays while the picture is away: the same
-                            // button brings it back
-                            if (_pip && isWeb && Pip.active.value)
-                              _RoundButton(icon: Icons.open_in_full_rounded, tooltip: l.pipBackToPage, onTap: Pip.leave)
-                            else if (_pip && browserPipFor(player))
-                              _RoundButton(
-                                icon: Icons.picture_in_picture_alt_rounded,
-                                tooltip: l.pictureInPicture,
-                                onTap: _enterPip,
-                              ),
-                            if (_mobile && !isTv) // a touch screen
-                              // Not with a screen reader: its way out shows for three seconds only
-                              if (!MediaQuery.accessibleNavigationOf(context))
-                                _RoundButton(icon: Icons.lock_outline_rounded, tooltip: l.lockControls, onTap: _lock),
-                            _RoundButton(
-                              icon: Icons.settings_outlined,
-                              tooltip: l.playerSettings,
-                              onTap: _openSettings,
-                            ),
-                            if (!_mobile)
-                              _RoundButton(
-                                icon: _fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                                tooltip: l.fullScreen,
-                                onTap: () => _setFullscreen(!_fullscreen),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
       ],
     );
   }
+
+  /// Around a group of controls: a tap that misses its buttons, between them or beside them, keeps
+  /// the controls up rather than going through to the picture, where it would hide them. The
+  /// buttons' own taps come first.
+  Widget _keepUp(Widget child) => GestureDetector(behavior: HitTestBehavior.opaque, onTap: _poke, child: child);
 
   /// 1, 1.25, 0.5: a speed as short as it goes.
   static String _rate(double r) => r == r.roundToDouble() ? '${r.round()}' : '$r';

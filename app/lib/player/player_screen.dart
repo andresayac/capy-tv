@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kDoubleTapSlop, kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -144,6 +145,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   final _playFocus = FocusNode(debugLabel: 'play');
   bool _visible = true, _panelOpen = false, _fullscreen = false;
   Timer? _hide;
+  // The last tap on the picture, which a second one soon after and near it makes a double tap;
+  // and a click's play or pause, once it is clear that none comes (see _tapPicture)
+  var _tappedAt = DateTime(0);
+  Offset? _tappedWhere;
+  Timer? _tapLater;
   Duration? _drag; // position while the progress bar is being dragged
   String? _flash; // "+10" / "−10" flash after a skip
   Timer? _flashTimer;
@@ -716,6 +722,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       s.cancel();
     }
     _hide?.cancel();
+    _tapLater?.cancel();
     _zap?.cancel();
     _flashTimer?.cancel();
     _saveTimer?.cancel();
@@ -760,12 +767,51 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation) return;
     // As long as Settings says: a moment, or longer for whoever needs it
     final seconds = SettingsScope.read(context)?.controlsSeconds ?? 0;
-    _hide = Timer(seconds > 0 ? Duration(seconds: seconds) : const Duration(milliseconds: 3500), () {
+    _hide = Timer(Duration(seconds: seconds > 0 ? seconds : 5), () {
       if (mounted && player.state.playing && !_panelOpen && _drag == null && !_failed) {
         setState(() => _visible = false);
         _focus.requestFocus(); // a hidden button must not take the next OK
       }
     });
+  }
+
+  /// A tap or a click on the picture, taken at once: waiting to see whether a second one makes it a
+  /// double tap kept the controls from showing, and two quick taps (one to show them, one on pause)
+  /// were one double tap that did nothing. A finger shows the controls, or hides them a moment
+  /// later, unless a second tap comes: on a side that skips ten seconds. A mouse plays or pauses, as
+  /// a browser's player does, a moment later, unless a second click comes: that is full screen.
+  void _tapPicture(TapUpDetails d) {
+    if (_locked) return _showLockHint();
+    _stillWatching(); // a touch after the sleep timer's warning
+    final now = clock.now();
+    final last = _tappedWhere;
+    final second =
+        now.difference(_tappedAt) < kDoubleTapTimeout &&
+        last != null &&
+        (d.localPosition - last).distance < kDoubleTapSlop;
+    _tappedAt = second ? DateTime(0) : now; // a third starts again
+    _tappedWhere = d.localPosition;
+    _tapLater?.cancel();
+    if (d.kind == PointerDeviceKind.mouse) {
+      if (second) {
+        _setFullscreen(!_fullscreen);
+      } else if (_failed || _stopped) {
+        _poke(); // nothing playing to pause
+      } else {
+        _tapLater = Timer(kDoubleTapTimeout, () => mounted ? _togglePlay() : null);
+      }
+      return;
+    }
+    if (second) {
+      final x = d.localPosition.dx / MediaQuery.sizeOf(context).width;
+      if (x < 0.35) return _seekBy(-_skip);
+      if (x > 0.65) return _seekBy(_skip);
+      return _poke();
+    }
+    if (!_visible) return _poke();
+    // As the controls' own wait, which a button pressed meanwhile (any _poke) calls off
+    _hide?.cancel();
+    _hide = Timer(kDoubleTapTimeout, () => mounted ? setState(() => _visible = false) : null);
   }
 
   /// [_fullscreen] follows what was done ([_followFullscreen]): a browser may refuse, or leave full
@@ -1626,12 +1672,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
                 GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onTap: _locked
-                      ? _showLockHint
-                      : () {
-                          _stillWatching(); // a touch after the sleep timer's warning
-                          _visible ? setState(() => _visible = false) : _poke();
-                        },
+                  onTapUp: _tapPicture,
                   onVerticalDragStart: _touch ? _verticalStart : null,
                   onVerticalDragUpdate: _touch
                       ? (d) => _verticalMove(d.delta.dy / MediaQuery.sizeOf(context).height)
@@ -1641,16 +1682,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ? (d) => _horizontalMove(d.delta.dx / MediaQuery.sizeOf(context).width)
                       : null,
                   onHorizontalDragEnd: _touch && !_live ? (_) => _gestureEnd() : null,
-                  onDoubleTapDown: (d) {
-                    if (_locked) return;
-                    if (!_mobile) {
-                      _setFullscreen(!_fullscreen);
-                      return;
-                    }
-                    final x = d.localPosition.dx / MediaQuery.sizeOf(context).width;
-                    if (x < 0.35) _seekBy(-_skip);
-                    if (x > 0.65) _seekBy(_skip);
-                  },
                 ),
                 if ((st.buffering || _reconnecting || (_switching && !_started)) && !_failed && !_stopped)
                   const Center(child: SizedBox.square(dimension: 56, child: CircularProgressIndicator(strokeWidth: 3))),
