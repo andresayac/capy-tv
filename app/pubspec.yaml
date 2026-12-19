@@ -34,7 +34,7 @@ dependencies:
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.7
-  http: ^1.6.0
+  http: ^1.7.0
   # Gzip for encrypted sync items on native platforms and in browsers.
   archive: ^4.7.1
   # The time the player goes by to tell a frozen channel: tests move it on as they move timers
