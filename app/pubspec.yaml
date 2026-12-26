@@ -44,7 +44,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   intl: any
-  path_provider: ^2.1.6
+  path_provider: ^2.1.7
   url_launcher: ^6.3.3
   qr_flutter: ^4.1.0
   flutter_secure_storage: ^11.2.0
