@@ -589,7 +589,10 @@ class _FocusableState extends State<Focusable> {
 
   Widget _inkWell(bool focused, Color ring) {
     return InkWell(
-      autofocus: widget.autofocus,
+      // Not under another screen or dialog, whose focus it would take: a screen left below is laid
+      // out anew too as the window changes (a web app drawn turned goes upright with the keyboard,
+      // see Sideways), and the field typed in above would lose the keyboard. Back on it, it applies
+      autofocus: widget.autofocus && (ModalRoute.isCurrentOf(context) ?? true),
       focusNode: widget.focusNode,
       // With a remote it stays a stop while it does nothing: one switched off as it is pressed
       // would otherwise lose the focus for good, and the screen be left with none

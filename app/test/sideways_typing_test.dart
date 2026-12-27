@@ -1,7 +1,10 @@
 // The web app installed on a phone held upright is drawn turned, and upright while the keyboard is
 // up (see Sideways). The keyboard coming up lays the screen out anew: the field typed in must stay
 // the same one, focused, or the keyboard goes, the app turns back and nothing can be typed.
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/playlists.dart';
@@ -10,7 +13,11 @@ import 'package:iptv_player/data/settings.dart';
 import 'package:iptv_player/device.dart';
 import 'package:iptv_player/main.dart';
 import 'package:iptv_player/remote/remote_input.dart';
+import 'package:iptv_player/ui/ai_settings.dart';
+import 'package:iptv_player/ui/common.dart';
 import 'package:iptv_player/ui/home_screen.dart';
+import 'package:iptv_player/ui/playlists_screen.dart';
+import 'package:iptv_player/ui/profiles_screen.dart';
 import 'package:iptv_player/ui/search_tab.dart';
 import 'package:iptv_player/ui/sideways.dart';
 import 'package:iptv_player/ui/sync_screen.dart';
@@ -49,11 +56,13 @@ Future<void> _open(WidgetTester t, Widget screen) async {
 }
 
 /// Taps [field] and brings the keyboard up and down, as the browser does.
-Future<void> _type(WidgetTester t, Finder field) async {
+Future<void> _type(WidgetTester t, Finder field, {bool putAway = true}) async {
   expect(_turns(t), 1);
+  await t.ensureVisible(field);
+  await _settle(t);
   await t.tap(field);
   await _settle(t);
-  final editable = find.descendant(of: field, matching: find.byType(EditableText));
+  final editable = find.descendant(of: field, matching: find.byType(EditableText), skipOffstage: false);
   final before = t.state<EditableTextState>(editable);
   expect(before.widget.focusNode.hasFocus, isTrue);
   expect(t.testTextInput.isVisible, isTrue);
@@ -74,6 +83,7 @@ Future<void> _type(WidgetTester t, Finder field) async {
   expect(before.widget.controller.text, 'film');
 
   // The keyboard put away: landscape again, with what was typed
+  if (!putAway) return;
   t.view.resetViewInsets();
   await _settle(t);
   expect(_turns(t), 1);
@@ -81,7 +91,20 @@ Future<void> _type(WidgetTester t, Finder field) async {
   expect(before.widget.controller.text, 'film');
 }
 
+Finder _form<T>() => find.descendant(of: find.byType(T), matching: find.byType(Scrollable)).first;
+
 void main() {
+  // The app's own font: with the tests', twice as wide, less fits, and the button of the screen below
+  // that took the focus was out of sight, never built
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final inter = FontLoader('Inter');
+    for (final f in Directory('assets/fonts').listSync().whereType<File>().where((f) => f.path.contains('Inter'))) {
+      inter.addFont(f.readAsBytes().then(ByteData.sublistView));
+    }
+    await inter.load();
+  });
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await ProfileStore.instance.load();
@@ -103,5 +126,33 @@ void main() {
   testWidgets('signing in to sync', (t) async {
     await _open(t, const SyncScreen());
     await _type(t, find.byType(TextFormField).first);
+  });
+
+  // Each field: one lower down scrolls as the form is laid out anew
+  for (final label in ['Name', 'Server URL', 'Username', 'Password']) {
+    testWidgets('adding a playlist: $label', (t) async {
+      await _open(t, const AddPlaylistScreen());
+      final field = find.widgetWithText(TextFormField, label, skipOffstage: false);
+      await t.scrollUntilVisible(field, 80, scrollable: _form<AddPlaylistScreen>());
+      await _type(t, field);
+    });
+  }
+
+  testWidgets('naming combined playlists', (t) async {
+    await _open(t, const CombinePlaylistsScreen());
+    await _type(t, find.byType(TextFormField));
+  });
+
+  testWidgets('naming a profile', (t) async {
+    await _open(t, const EditProfileScreen());
+    await _type(t, find.byType(TextFormField));
+  });
+
+  testWidgets('a dialog: the AI service', (t) async {
+    await _open(t, const Scaffold(body: SingleChildScrollView(child: AiSettingsPanel())));
+    await t.tap(find.byType(SecondaryButton).first);
+    await _settle(t);
+    // Not put away: a dialog takes a moment to give the keyboard's room back, too low meanwhile
+    await _type(t, find.byType(TextFormField).at(1), putAway: false);
   });
 }
