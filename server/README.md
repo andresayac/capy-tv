@@ -249,15 +249,15 @@ offered it as far as it has come (its SHA-256 too), which then fails as damaged.
 
 ```sh
 # with docker compose
-for f in ../release/app/CapyTV-*; do docker compose cp "$f" sync:/data/app/; done
+for f in ../release/app/CapyTV*; do docker compose cp "$f" sync:/data/app/; done
 docker compose cp ../release/app/app.json sync:/data/app/
 
 # with docker run, as above
-for f in ../release/app/CapyTV-*; do docker cp "$f" capy-tv-sync:/data/app/; done
+for f in ../release/app/CapyTV*; do docker cp "$f" capy-tv-sync:/data/app/; done
 docker cp ../release/app/app.json capy-tv-sync:/data/app/
 
 # without Docker, as above
-scp ../release/app/CapyTV-* server:/var/lib/iptv-sync/app/
+scp ../release/app/CapyTV* server:/var/lib/iptv-sync/app/
 scp ../release/app/app.json server:/var/lib/iptv-sync/app/
 ```
 
