@@ -3,11 +3,13 @@
 # sync server the sign-in form starts with, and the language model. Only those: the provider
 # accounts in .env are for the tests and never go into the app. Leaves the APKs (git-ignored) at
 # the repository root.
-#   tool/build_apk.sh          CapyTV.apk: one file for phones, tablets, Android TV and Fire TV
-#   tool/build_apk.sh small    one smaller file per processor, to send over a chat:
+#   tool/build_apk.sh          all three: one smaller file per processor, to send over a chat,
 #                              CapyTV-64bit.apk (phones and tablets) and
-#                              CapyTV-32bit.apk (Fire TV, TVs and Android boxes: many run a 32-bit Android on a 64-bit chip)
-# All of them carry the same version, so any of them installs over another. The build number is
+#                              CapyTV-32bit.apk (Fire TV, TVs and Android boxes: many run a 32-bit Android on a 64-bit chip),
+#                              and CapyTV.apk, one file for every device, for when it is not known which
+#   tool/build_apk.sh small    the two per processor only
+# All of them carry the same version, so any of them installs over another. A device updating
+# itself takes its own processor's (see server/README.md); the universal one is for the others. The build number is
 # the count of commits, or one more than the last build when that is not lower (BUILD_NUMBER
 # overrides it), so each build is newer than the one before, from any worktree.
 # ../release/app/ gets the same APKs and an app.json: what goes on the sync server for the devices to
@@ -49,21 +51,22 @@ echo "Built in: $(cut -d= -f1 "$defines" | tr '\n' ' ')"
 flutter pub get --enforce-lockfile
 
 out=build/app/outputs/flutter-apk/app-release.apk
+commit=$(git rev-parse --short HEAD)
+# [platforms] (flutter's --target-platform, empty for all) into CapyTV[name].apk
+apk() {
+  flutter build apk --release ${1:+--target-platform "$1"} --build-number="$build" --dart-define-from-file="$defines" --dart-define=COMMIT="$commit"
+  cp "$out" "../CapyTV$2.apk"
+  cp "$out" "$next/CapyTV$2.apk"
+}
+apk android-arm64 -64bit
+apk android-arm -32bit
+files='"arm64-v8a": "CapyTV-64bit.apk", "armeabi-v7a": "CapyTV-32bit.apk"'
 if [ "${1:-}" = small ]; then
-  for target in "android-arm64 64bit" "android-arm 32bit"; do
-    set -- $target
-    flutter build apk --release --target-platform "$1" --build-number="$build" --dart-define-from-file="$defines" --dart-define=COMMIT="$(git rev-parse --short HEAD)"
-    cp "$out" "../CapyTV-$2.apk"
-    cp "$out" "$next/CapyTV-$2.apk"
-  done
-  files='"arm64-v8a": "CapyTV-64bit.apk", "armeabi-v7a": "CapyTV-32bit.apk"'
   echo "Ready: CapyTV-64bit.apk and CapyTV-32bit.apk at the repository root"
 else
-  flutter build apk --release --build-number="$build" --dart-define-from-file="$defines" --dart-define=COMMIT="$(git rev-parse --short HEAD)"
-  cp "$out" ../CapyTV.apk
-  cp "$out" "$next/CapyTV.apk"
-  files='"universal": "CapyTV.apk"'
-  echo "Ready: CapyTV.apk at the repository root"
+  apk "" ""
+  files="$files"', "universal": "CapyTV.apk"'
+  echo "Ready: CapyTV-64bit.apk, CapyTV-32bit.apk and CapyTV.apk at the repository root"
 fi
 printf '{"version": "%s", "build": %s, "files": {%s}}\n' "$version" "$build" "$files" > "$next/app.json"
 rm -rf ../release/app && mv "$next" ../release/app # release/sync/, the server's, stays

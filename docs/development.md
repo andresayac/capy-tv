@@ -47,12 +47,13 @@ a TV. Building needs JDK 17 or later and the Android SDK
 
 ```sh
 cd app
-tool/build_apk.sh            # CapyTV.apk at the repository root, for every device
-tool/build_apk.sh small      # or one per processor: CapyTV-64bit.apk and CapyTV-32bit.apk
+tool/build_apk.sh            # at the repository root: CapyTV-64bit.apk, CapyTV-32bit.apk and CapyTV.apk
+tool/build_apk.sh small      # the two per processor only
 ```
 
 The 32-bit APK is for Fire TV, TVs and Android boxes, many of which run a 32-bit Android on a
-64-bit chip. Do not use `--split-per-abi`: it multiplies the version code by processor, and devices
+64-bit chip. `CapyTV.apk` has both (and x86_64), at about three times the size: for a device
+whose processor is not known. Do not use `--split-per-abi`: it multiplies the version code by processor, and devices
 stop receiving updates.
 
 Builds are signed with `app/android/key.properties` (git-ignored: never commit it or the keystore).
@@ -93,7 +94,7 @@ The installer, `CapyTV-Setup.exe`, needs Inno Setup 6 (`winget install JRSoftwar
 
 ```sh
 cd app
-tool/build_apk.sh small      # first: the installer takes the same build number
+tool/build_apk.sh            # first: the installer takes the same build number
 tool/build_windows.sh        # CapyTV-Setup.exe at the repository root, and in release/app/
 ```
 

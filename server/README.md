@@ -238,8 +238,9 @@ naming them:
 
 Each of the project's [GitHub releases](https://github.com/andresayac/capy-tv/releases) has all
 four files. Your own builds leave them in `release/app/` at the repository root: the app's
-`tool/build_apk.sh` writes the APKs and `app.json`, and `tool/build_windows.sh`, run after it, adds
-the installer as `windows-x64`. Releases and your own builds must be signed with the same key as
+`tool/build_apk.sh` writes the APKs and `app.json` (with `CapyTV.apk` too, as `universal`: the
+install link offers it besides the other two, and a device updating itself still takes its own
+processor's), and `tool/build_windows.sh`, run after it, adds the installer as `windows-x64`. Releases and your own builds must be signed with the same key as
 the apps installed (see below).
 
 Copy those files into `APP_DIR`, `app.json` last, once the APKs and the installer are all
