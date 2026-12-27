@@ -116,6 +116,10 @@ class _SearchTabState extends State<SearchTab> with AutomaticKeepAliveClientMixi
               child: Text(l.search, style: Theme.of(context).textTheme.headlineMedium),
             ),
           Padding(
+            // The same field with the title above it or not: built anew, it would lose the focus, and
+            // the keyboard with it. In a web app drawn turned (see Sideways) the keyboard itself
+            // brings the title
+            key: const ValueKey('field'),
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
             // With a remote the field shows what is searched and OK opens its keyboard, rather than
             // the keyboard coming up by itself over the recent searches each time the focus passes,

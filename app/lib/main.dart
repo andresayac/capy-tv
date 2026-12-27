@@ -195,10 +195,11 @@ class _ShortBars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!isShort(context)) return child;
     final theme = Theme.of(context);
+    // A Theme either way: with one only at times, the whole app under it would be built anew as the
+    // height changes (the keyboard over a web app drawn turned, see Sideways)
     return Theme(
-      data: theme.copyWith(appBarTheme: theme.appBarTheme.copyWith(toolbarHeight: 48)),
+      data: isShort(context) ? theme.copyWith(appBarTheme: theme.appBarTheme.copyWith(toolbarHeight: 48)) : theme,
       child: child,
     );
   }
