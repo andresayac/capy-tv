@@ -22,6 +22,11 @@ Astro, has. Its only breaking change is being ESM-only, which svgo and css-selec
 on Node 20.19 or later; the built site and svgo's output were the same with both. Take the override
 out once svgo and css-select ask for css-what 8 themselves (`npm view svgo dependencies`).
 
+It also overrides `domutils` to 4.1.0 or later, which fixes two more (GHSA-67qx-9g9r-35qr and
+GHSA-qx47-vpjg-465w) that 3.2.2, the one css-select 6 brings, has. It too needs Node 20.19 or later,
+and the built site and svgo's output were the same with both. Take it out once svgo asks for
+css-select 7, which asks for domutils 4 itself.
+
 ## Screenshots and posters
 
 The page only shows made-up content, never a real provider's or a studio's artwork. `demo/` holds
