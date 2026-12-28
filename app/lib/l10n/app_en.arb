@@ -212,6 +212,7 @@
   "decoderSoftware": "Software (compatibility)",
   "failMissing": "The provider no longer has it at this address. Try updating the list, or pick something else.",
   "failDenied": "The provider refused it. Try again in a while; if it goes on, ask your provider.",
+  "failSlow": "The provider is sending it, but it didn't start in time on this device. Try again.",
   "failNetwork": "The provider can't be reached. Check this device's internet connection.",
   "decoderHint": "The signal arrived, but the picture didn't start. In Settings, Playback, Advanced, set Video decoder to Software.",
   "noResults": "No results",

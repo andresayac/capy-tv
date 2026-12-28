@@ -818,6 +818,12 @@ abstract class AppLocalizations {
   /// **'The provider refused it. Try again in a while; if it goes on, ask your provider.'**
   String get failDenied;
 
+  /// No description provided for @failSlow.
+  ///
+  /// In en, this message translates to:
+  /// **'The provider is sending it, but it didn\'t start in time on this device. Try again.'**
+  String get failSlow;
+
   /// No description provided for @failNetwork.
   ///
   /// In en, this message translates to:

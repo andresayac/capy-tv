@@ -10,30 +10,40 @@ mixin _PlayerFailure on State<PlayerScreen> {
   PlayItem get _stream; // the copy that did not open
   int get _session; // a new one per item opened: a late answer knows it is stale
   bool get _failed; // the "unavailable" panel shows
+  bool get _timedOut; // it did not start in time, with no error from the player
 
   _FailCause? _failCause; // what mpv said of the stream that did not open
 
   /// mpv does not always say why a stream did not open (it may read a 404's page as a playlist):
-  /// the server is asked once, for its first byte, and its answer read.
+  /// the server is asked once, for its first byte, and its answer read. One that does send it is
+  /// not to blame for a stream that did not start in time.
   Future<void> _askWhy() async {
     final stream = _stream, session = _session;
     _FailCause? cause;
+    // package:http, not dart:io's HttpClient: on the web the latter exists but throws when used
+    final client = http.Client();
     try {
-      // package:http, not dart:io's HttpClient: on the web the latter exists but throws when used
-      final res = await http
-          .get(Uri.parse(stream.url), headers: {...stream.headers, 'Range': 'bytes=0-0'})
-          .timeout(const Duration(seconds: 5));
+      final request = http.Request('GET', Uri.parse(stream.url))
+        ..headers.addAll({...stream.headers, 'Range': 'bytes=0-0'});
+      final res = await client.send(request).timeout(const Duration(seconds: 5));
       cause = switch (res.statusCode) {
         404 || 410 => _FailCause.missing,
         401 || 403 => _FailCause.denied,
+        // Only its first bytes: a channel, or a server that takes no ranges, would go on for good
+        200 || 206 when _timedOut && await _sends(res) => _FailCause.slow,
         _ => null,
       };
     } on Object {
       // A network that never answered (or a browser that would not make the request): the usual
       cause = _FailCause.network;
+    } finally {
+      client.close();
     }
     if (cause != null && mounted && session == _session && _failed) _setCause(cause);
   }
+
+  Future<bool> _sends(http.StreamedResponse res) =>
+      res.stream.any((bytes) => bytes.isNotEmpty).timeout(const Duration(seconds: 5), onTimeout: () => false);
 
   /// Why it did not open, as far as it is known; a provider's refusal is looked into: the account
   /// may have ended, or every connection it allows be in use elsewhere.
@@ -72,13 +82,14 @@ mixin _PlayerFailure on State<PlayerScreen> {
           _FailCause.expired => l.failExpired,
           _FailCause.busy => l.failBusy,
           _FailCause.network => l.failNetwork,
+          _FailCause.slow => l.failSlow,
           _FailCause.unsupported => kIsWeb ? l.failUnsupportedHere : l.failUnsupported,
           null => l.unavailableHint,
         };
 }
 
 /// Why a stream did not open, as far as mpv's log tells.
-enum _FailCause { missing, denied, expired, busy, network, unsupported }
+enum _FailCause { missing, denied, expired, busy, network, slow, unsupported }
 
 _FailCause? _causeOf(String line) {
   final status = int.tryParse(RegExp(r'HTTP error (\d{3})').firstMatch(line)?.group(1) ?? '');

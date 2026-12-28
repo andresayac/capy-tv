@@ -426,6 +426,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'El proveedor lo rechazó. Vuelve a intentarlo en un rato; si sigue, consulta a tu proveedor.';
 
   @override
+  String get failSlow =>
+      'El proveedor lo está enviando, pero no arrancó a tiempo en este dispositivo. Vuelve a intentarlo.';
+
+  @override
   String get failNetwork => 'No se puede llegar al proveedor. Revisa la conexión a internet de este dispositivo.';
 
   @override

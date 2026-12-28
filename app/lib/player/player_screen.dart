@@ -172,6 +172,23 @@ class _PlayerScreenState extends State<PlayerScreen>
   static const _startTimeout = Duration(seconds: 20);
   // With other copies to try, a slow one is left sooner: one of them may well start at once
   static const _startTimeoutWithOthers = Duration(seconds: 10);
+  // A film that is a .ts has no index: finding its length, and where it resumes, takes a dozen
+  // requests or more, one after another (10 to 15 s on a good connection)
+  static const _tsStartTimeout = Duration(seconds: 45);
+  static const _tsStartTimeoutWithOthers = Duration(seconds: 25);
+
+  /// How long [_stream] is given to start.
+  Duration get _timeToStart {
+    final others = _source + 1 < _sources.length;
+    final ts = !_item.isLive && (Uri.tryParse(_stream.url)?.path.toLowerCase().endsWith('.ts') ?? false);
+    if (ts) return others ? _tsStartTimeoutWithOthers : _tsStartTimeout;
+    return others ? _startTimeoutWithOthers : _startTimeout;
+  }
+
+  @override
+  var _timedOut = false; // this one did not start in time, with no error from the player
+  var _stuck = false; // the player may be blocked in what did not start: the next opens in a new one
+  Future<void>? _renewing;
   @override
   bool _started = false;
   @override
@@ -249,6 +266,17 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final bool _background = BackgroundPlay.available && (SettingsScope.maybeOf(context)?.backgroundPlay ?? false);
   late final AppLifecycleListener _lifecycle;
   String? _videoTrack; // the picture's track, while only the sound plays
+
+  /// The stream's time to start ran out, and the player said nothing. mpv may be blocked opening it
+  /// (seen on a tablet, with a .ts film whose data went unread), and then takes no other either:
+  /// what opens next does so in a new player. This one is left be meanwhile, as it may yet start.
+  void _outOfTime() {
+    if (!mounted || _started || _failed || _stopped) return;
+    debugPrint('Player: nothing started in ${_startClock.elapsed.inSeconds} s');
+    _timedOut = true;
+    _stuck = !kIsWeb;
+    _fail();
+  }
 
   /// Tries the next copy of the item, if any; else shows the "unavailable" panel with the remote
   /// already on Retry. Not once it played.
@@ -414,6 +442,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _lastPosition = p;
         if (_started || p < const Duration(milliseconds: 500)) return;
         _watchdog?.cancel();
+        _stuck = _timedOut = false;
         StreamStats.started(_stream.url, _startClock.elapsed);
         setState(() {
           _started = true;
@@ -601,7 +630,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _lastPosition = Duration.zero;
     _moved = clock.now();
     _watchdog?.cancel();
-    _watchdog = Timer(_source + 1 < _sources.length ? _startTimeoutWithOthers : _startTimeout, _fail);
+    _timedOut = false;
+    _watchdog = Timer(_timeToStart, _outOfTime);
     _startClock
       ..reset()
       ..start();
@@ -615,6 +645,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     // Another channel asked for while that was closing: it is the one that opens, not this
     if (session != _session) return;
+    if (_stuck) {
+      await (_renewing ??= _renewPlayer().whenComplete(() => _renewing = null));
+      // Still so: the decoder is being changed, which opens this in its new player
+      if (!mounted || session != _session || _stuck) return;
+    }
     await _cacheFor(item.isLive);
     if (!mounted || _stopped || session != _session) {
       if (session == _session) _opening = false;
@@ -638,7 +673,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // channel's .ts, which starts with what is on now
     if (playsFilesItself(player) && !_started && !item.isLive) {
       _watchdog?.cancel();
-      _watchdog = Timer(moviStartTimeout - _startClock.elapsed, _fail);
+      _watchdog = Timer(moviStartTimeout - _startClock.elapsed, _outOfTime);
     }
     _readAudio();
     _opening = false;
@@ -1277,9 +1312,28 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<bool> _switchDecoder(bool hardware, {bool auto = false}) async {
     // One at a time: two at once would each let go of the same player and leave one playing unseen
     if (hardware == widget.engine.hardware || _decoderBusy) return widget.engine.hardware;
-    _decoderBusy = true;
     _autoSoftware = auto && !hardware;
-    final st = player.state, at = st.position;
+    final at = player.state.position;
+    await _replacePlayer(hardware: hardware);
+    if (!mounted) return widget.engine.hardware;
+    await _open(sameItem: true, from: _live ? null : at);
+    return widget.engine.hardware;
+  }
+
+  /// A new player for one that may be blocked (see [_outOfTime]), with the same decoder.
+  Future<void> _renewPlayer() async {
+    if (_decoderBusy) return; // a new one is on its way
+    final old = await _replacePlayer(hardware: widget.engine.hardware);
+    // One that was only slow lets go of its connection first, as a provider may allow just one;
+    // one that is blocked never answers
+    await old?.stopped.timeout(const Duration(seconds: 2), onTimeout: () {});
+  }
+
+  /// A new player takes the place of this one, with this session's speed, volume and boost; the
+  /// old one lets go, which [stopped] is the end of (null once the screen closed).
+  Future<({Future<void> stopped})?> _replacePlayer({required bool hardware}) async {
+    _decoderBusy = true;
+    final st = player.state;
     final Player old;
     try {
       old = await widget.engine.switchDecoder(hardware: hardware);
@@ -1288,16 +1342,17 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (!mounted) {
       unawaited(old.dispose());
-      return widget.engine.hardware;
+      return null;
     }
+    _stuck = false;
     _listen(); // the new player's streams
     setState(() {});
-    unawaited(old.stop().whenComplete(old.dispose));
+    final stopped = old.stop();
+    unawaited(stopped.whenComplete(old.dispose));
     await player.setVolume(st.volume);
     if (st.rate != 1) await player.setRate(st.rate);
     if (_boost != 0) await _setBoost(_boost);
-    await _open(sameItem: true, from: _live ? null : at);
-    return widget.engine.hardware;
+    return (stopped: stopped);
   }
 
   /// Plays this on another device of the account, from here; here it pauses.

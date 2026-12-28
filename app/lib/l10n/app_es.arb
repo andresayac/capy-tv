@@ -120,6 +120,7 @@
   "decoderSoftware": "Software (compatibilidad)",
   "failMissing": "El proveedor ya no lo tiene en esta dirección. Prueba a actualizar la lista o elige otra cosa.",
   "failDenied": "El proveedor lo rechazó. Vuelve a intentarlo en un rato; si sigue, consulta a tu proveedor.",
+  "failSlow": "El proveedor lo está enviando, pero no arrancó a tiempo en este dispositivo. Vuelve a intentarlo.",
   "failNetwork": "No se puede llegar al proveedor. Revisa la conexión a internet de este dispositivo.",
   "decoderHint": "La señal llegó, pero la imagen no arrancó. En Ajustes, Reproducción, Avanzado, cambia Decodificador de video a Software.",
   "noResults": "Sin resultados",

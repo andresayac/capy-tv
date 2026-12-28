@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/profiles.dart';
@@ -26,7 +28,12 @@ const _film = Movie(id: '5', name: 'A Film', extension: 'mkv');
 const _channel = LiveChannel(id: '9', name: 'News 24', epgId: 'news.tv');
 const _show = Series(id: 's', name: 'A Show');
 
-Future<FakePlayer> _play(WidgetTester t, List<PlayItem> items, {FakePlayer? player}) async {
+Future<FakePlayer> _play(
+  WidgetTester t,
+  List<PlayItem> items, {
+  FakePlayer? player,
+  FakePlayer Function()? next,
+}) async {
   final fake = player ?? FakePlayer();
   final navigator = GlobalKey<NavigatorState>();
   await t.pumpWidget(
@@ -48,7 +55,11 @@ Future<FakePlayer> _play(WidgetTester t, List<PlayItem> items, {FakePlayer? play
   );
   navigator.currentState!.push(
     MaterialPageRoute<void>(
-      builder: (_) => PlayerScreen(engine: FakeEngine(fake), items: items, library: _library),
+      builder: (_) => PlayerScreen(
+        engine: FakeEngine(fake, next: next),
+        items: items,
+        library: _library,
+      ),
     ),
   );
   await t.pump(const Duration(milliseconds: 500));
@@ -89,6 +100,85 @@ void main() {
     await _wait(t, const Duration(seconds: 3));
     expect([for (final m in fake.opened) Uri.parse(m.uri).host], ['a.example', 'b.example']);
     expect(find.text('Video not available'), findsNothing, reason: 'the other copy plays');
+  });
+
+  group('a player blocked by what it opens', () {
+    PlayItem film(String url, {List<PlayItem> others = const []}) =>
+        PlayItem(url: url, title: 'A Film', ref: MediaRef.movie(_film), alternates: others);
+
+    testWidgets('makes way for a new one on Retry, where the film was left', (t) async {
+      await _library.record(
+        MediaRef.movie(_film),
+        position: const Duration(minutes: 40),
+        duration: const Duration(hours: 2),
+      );
+      final fresh = FakePlayer();
+      final fake = await _play(
+        t,
+        [film('http://x/movie/5.mkv')],
+        player: FakePlayer(blocks: (_) => true),
+        next: () => fresh,
+      );
+      await _wait(t, const Duration(seconds: 21));
+      expect(find.text('Retry'), findsOneWidget);
+      expect(fresh.opened, isEmpty, reason: 'the first may yet start: nothing is done until asked');
+      await t.tap(find.text('Retry'));
+      await _wait(t, const Duration(seconds: 4));
+      expect(fake.opened, hasLength(1));
+      expect(fresh.opened.single.start, const Duration(minutes: 40));
+      expect(find.text('Retry'), findsNothing, reason: 'it plays');
+    });
+
+    testWidgets('does not keep another copy from playing', (t) async {
+      final fresh = FakePlayer();
+      await _play(
+        t,
+        [
+          film(
+            'http://c.example/5.mkv',
+            others: const [PlayItem(url: 'http://d.example/5.mkv', title: 'A Film')],
+          ),
+        ],
+        player: FakePlayer(blocks: (_) => true),
+        next: () => fresh,
+      );
+      await _wait(t, const Duration(seconds: 16));
+      expect(fresh.opened.single.uri, 'http://d.example/5.mkv');
+      expect(find.text('Retry'), findsNothing);
+    });
+
+    testWidgets('a film that is a .ts is given longer to start', (t) async {
+      await _play(
+        t,
+        [film('http://x/movie/5.ts')],
+        player: FakePlayer(blocks: (_) => true),
+        next: FakePlayer.new,
+      );
+      await _wait(t, const Duration(seconds: 40));
+      expect(find.text('Retry'), findsNothing);
+      await _wait(t, const Duration(seconds: 8));
+      expect(find.text('Retry'), findsOneWidget);
+    });
+
+    for (final (sends, says) in [(true, 'The provider is sending it'), (false, "Your provider isn't sending it")]) {
+      testWidgets('says "$says" when that is so', (t) async {
+        await http.runWithClient(
+          () async {
+            await _play(
+              t,
+              [film('http://x/movie/5.mkv')],
+              player: FakePlayer(blocks: (_) => true),
+              next: FakePlayer.new,
+            );
+            await _wait(t, const Duration(seconds: 23));
+            expect(find.textContaining(says), findsOneWidget);
+          },
+          () => MockClient.streaming(
+            (_, _) async => http.StreamedResponse(sends ? Stream.value([71]) : const Stream.empty(), 206),
+          ),
+        );
+      });
+    }
   });
 
   testWidgets('a live channel whose picture froze is opened again', (t) async {

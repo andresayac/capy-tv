@@ -147,7 +147,7 @@ class PlaybackEngine {
 
   /// The other decoder, without leaving: a new player and video output take the place of these
   /// (the decoder of a running one cannot change). Returns the old player, for the caller to let
-  /// go once nothing shows it.
+  /// go once nothing shows it. With the same [hardware], a new player for one that is blocked.
   Future<Player> switchDecoder({required bool hardware}) async {
     final old = player;
     final (p, c) = await _make(_settings, hardware: hardware);

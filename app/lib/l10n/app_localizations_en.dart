@@ -423,6 +423,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get failDenied => 'The provider refused it. Try again in a while; if it goes on, ask your provider.';
 
   @override
+  String get failSlow => 'The provider is sending it, but it didn\'t start in time on this device. Try again.';
+
+  @override
   String get failNetwork => 'The provider can\'t be reached. Check this device\'s internet connection.';
 
   @override

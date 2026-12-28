@@ -10,15 +10,21 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 class FakePlayer implements Player {
-  FakePlayer({this.starts = _always, this.length = const Duration(hours: 2)});
+  FakePlayer({this.starts = _always, this.blocks = _never, this.length = const Duration(hours: 2)});
 
   /// Whether a stream at this address starts; one that does not sends an error.
   final bool Function(String url) starts;
+
+  /// Whether a stream at this address blocks the player, as mpv can be: nothing starts, no error
+  /// comes, and what is asked of it after is never done.
+  final bool Function(String url) blocks;
+  var _blocked = false;
 
   /// How long what starts is.
   final Duration length;
 
   static bool _always(String _) => true;
+  static bool _never(String _) => false;
 
   /// What was opened, in order.
   final opened = <Media>[];
@@ -67,8 +73,14 @@ class FakePlayer implements Player {
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
+    if (_blocked) return Completer<void>().future;
     final media = playable as Media;
     opened.add(media);
+    if (blocks(media.uri)) {
+      _blocked = true;
+      state = const PlayerState();
+      return;
+    }
     if (!starts(media.uri)) {
       state = const PlayerState();
       // As mpv does: the error once the open has returned
@@ -104,7 +116,10 @@ class FakePlayer implements Player {
   }
 
   @override
-  Future<void> stop() async => state = state.copyWith(playing: false);
+  Future<void> stop() async {
+    if (_blocked) return Completer<void>().future;
+    state = state.copyWith(playing: false);
+  }
 
   @override
   Future<void> pause() async => state = state.copyWith(playing: false);
@@ -136,7 +151,19 @@ class FakeVideo implements VideoController {
 }
 
 class FakeEngine implements PlaybackEngine {
-  FakeEngine(this.player) : controller = FakeVideo(player);
+  FakeEngine(this.player, {this.next}) : controller = FakeVideo(player);
+
+  /// The player that takes the place of the one before, when a new one is asked for.
+  final FakePlayer Function()? next;
+
+  @override
+  Future<Player> switchDecoder({required bool hardware}) async {
+    final old = player;
+    player = next!();
+    controller = FakeVideo(player);
+    this.hardware = hardware;
+    return old;
+  }
 
   @override
   Player player;
