@@ -13,6 +13,10 @@ same jars, each with its `libmpv.so` built anew from media-kit's build scripts, 
 commit, the libraries under it brought up to date (the versions are at the top of the script).
 Only `arm64-v8a` and `armeabi-v7a`, the two APKs the app ships, and `x86_64`, the emulator's.
 
+mbedTLS is set to take its random numbers from `/dev/urandom`: its own choice in 3.6.7,
+`/dev/random`, blocks on Linux before 5.6 (Android 10 and older, about) when the kernel has
+few to give, and a film that takes many HTTPS requests to open never did.
+
 To update them, set the versions in `build_libmpv.sh` and run it in Linux or WSL
 (`WORK=/var/tmp/capy-build bash build_libmpv.sh`), then build the app and play a few things
 before shipping it: a live channel, an HLS one, an MKV with subtitles.

@@ -58,6 +58,14 @@ sed -i 's#^\[ -f configure \] || ./autogen.sh#[ -f configure ] || NOCONFIGURE=1 
 
 [ -d deps/mpv ] || ./download.sh
 
+# mbedTLS 3.6.7 takes its random numbers from /dev/random where it knows no getrandom(), as on
+# Android. Before Linux 5.6 (Android 10 and older, about) that blocks when the kernel has few to
+# give, and each connection asks for some: a film of many requests never opened. /dev/urandom does
+# not block, and is as good once the device has started, as it has when an app runs
+sed -i 's#^//\#define MBEDTLS_PLATFORM_DEV_RANDOM .*#\#define MBEDTLS_PLATFORM_DEV_RANDOM "/dev/urandom"#' \
+  deps/mbedtls/include/mbedtls/mbedtls_config.h
+grep -q '^#define MBEDTLS_PLATFORM_DEV_RANDOM "/dev/urandom"' deps/mbedtls/include/mbedtls/mbedtls_config.h
+
 # FFmpeg's patches, on 6.1: its DASH one moved 11 lines, its HLS one is in FFmpeg already
 if [ -f patches/ffmpeg/hls_mp4_seek.patch ]; then
   git rm -q patches/ffmpeg/hls_mp4_seek.patch
@@ -74,6 +82,10 @@ abi_of() { case "$1" in arm64) echo arm64-v8a ;; armv7l) echo armeabi-v7a ;; *) 
 for arch in "${ARCHS[@]}"; do
   ./build.sh --arch "$arch"
   "$STRIP" --strip-all "prefix/$(abi_of "$arch")/usr/local/lib/libmpv.so"
+  if grep -qa '/dev/random' "prefix/$(abi_of "$arch")/usr/local/lib/libmpv.so"; then
+    echo "libmpv.so for $arch still reads /dev/random" >&2
+    exit 1
+  fi
 done
 # The jars, of every ABI built (now or before): media-kit's v1.1.7 ones (its Android helper library
 # as it was), libmpv.so replaced
