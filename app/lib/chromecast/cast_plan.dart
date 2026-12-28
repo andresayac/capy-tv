@@ -4,8 +4,9 @@ import '../data/xtream_paths.dart';
 import '../player/play.dart';
 
 /// How a candidate reaches the receiver: [direct]ly from the provider, or through this device's
-/// relay ([CastRelay]), as [hls] with its playlists rewritten or as a [progressive] file.
-enum CastRoute { direct, hls, progressive }
+/// relay ([CastRelay]), as [hls] with its playlists rewritten, as a [progressive] file, or a TS film
+/// [remux]ed: its frames as they are, in the MP4 pieces the receiver takes.
+enum CastRoute { direct, hls, progressive, remux }
 
 /// Why an item cannot be cast: a channel in a format the receiver cannot play live ([liveFormat]),
 /// a video in a container it cannot play ([file], see [CastPlan.format]), a recording or catch-up
@@ -87,11 +88,14 @@ CastPlan castPlan(PlayItem item, {Set<String>? accountFormats, bool panelExport 
   return CastPlan(candidates, mkv: candidates.any((c) => c.contentType == _matroska));
 }
 
-const _hlsType = 'application/x-mpegurl', _matroska = 'video/x-matroska';
+const _hlsType = 'application/x-mpegurl', _matroska = 'video/x-matroska', _dashType = 'application/dash+xml';
 
 extension CastCandidateKind on CastCandidate {
   /// An MKV, which many TVs do not play.
   bool get isMatroska => contentType == _matroska;
+
+  /// The ways to send this file when it turns out to be of [type], a container the receiver may play.
+  List<CastCandidate> asFile(String type) => _fileWays(url, type, headers);
 }
 
 /// Video containers the receiver may play, with the type to load them as and their rank: the
@@ -108,22 +112,7 @@ const _files = {
 };
 
 /// Containers the receiver does not play.
-const _refusedFiles = {
-  'avi',
-  'flv',
-  'wmv',
-  'mpg',
-  'mpeg',
-  'ts',
-  'm2ts',
-  'mts',
-  'vob',
-  'asf',
-  'rm',
-  'rmvb',
-  'divx',
-  '3gp',
-};
+const _refusedFiles = {'avi', 'flv', 'wmv', 'mpg', 'mpeg', 'm2ts', 'mts', 'vob', 'asf', 'rm', 'rmvb', 'divx', '3gp'};
 
 /// A live stream of a panel served under a path of its own (https://proxy.example/iptv/live/…):
 /// that path, then the user, password and id.
@@ -179,22 +168,29 @@ _Way _way(
     return (rank: 0, candidates: [c], refusal: null, format: null);
   }
   if (_refusedFiles.contains(ext)) return _refuse(CastRefusal.file, ext);
+  if (ext == 'ts') {
+    // As good as an MP4 to the receiver, but this device must stay on: after one
+    final c = CastCandidate(url: url, contentType: _dashType, route: CastRoute.remux, headers: headers);
+    return (rank: 1, candidates: [c], refusal: null, format: null);
+  }
   if (ext == 'mpd') {
     // DASH straight from the provider only: the relay does not rewrite its manifest, whose relative
     // addresses would then point at the relay (and it plays only if the provider sends CORS)
     if (headers.isNotEmpty) return _refuse(CastRefusal.file, 'mpd');
-    final c = CastCandidate(url: url, contentType: 'application/dash+xml', route: CastRoute.direct);
+    final c = CastCandidate(url: url, contentType: _dashType, route: CastRoute.direct);
     return (rank: 0, candidates: [c], refusal: null, format: null);
   }
   // An unknown container is tried last, as MP4, the most common one
   final (type, rank) = _files[ext] ?? ('video/mp4', 3);
-  final direct = CastCandidate(url: url, contentType: type, route: CastRoute.direct);
-  final relayed = CastCandidate(url: url, contentType: type, route: CastRoute.progressive, headers: headers);
-  // The receiver sends no headers of its own; and a provider that turns it away (by its User-Agent,
-  // or by where it comes from) may still take this device
-  final candidates = headers.isNotEmpty ? [relayed] : [direct, relayed];
-  return (rank: rank, candidates: candidates, refusal: null, format: null);
+  return (rank: rank, candidates: _fileWays(url, type, headers), refusal: null, format: null);
 }
+
+/// The ways to send a file of [type]. The receiver sends no headers of its own; and a provider that
+/// turns it away (by its User-Agent, or by where it comes from) may still take this device.
+List<CastCandidate> _fileWays(String url, String type, Map<String, String> headers) => [
+  if (headers.isEmpty) CastCandidate(url: url, contentType: type, route: CastRoute.direct),
+  CastCandidate(url: url, contentType: type, route: CastRoute.progressive, headers: headers),
+];
 
 /// The lowercase extension of [uri]'s last path segment, if it has one.
 String? _extension(Uri uri) {

@@ -98,6 +98,98 @@ void main() {
     await fake.close();
   });
 
+  group('what a stream is, read before the TV is asked to play it', () {
+    late HttpServer provider;
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      provider = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      provider.listen((req) async {
+        final body = switch (req.uri.path) {
+          '/film.ts' => File('test/fixtures/film_h265.ts').readAsBytesSync(),
+          '/mpeg2.ts' => File('test/fixtures/film_mpeg2.ts').readAsBytesSync(),
+          '/mp4.ts' => [0, 0, 0, 32, ...'ftypisom'.codeUnits],
+          _ => '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\n1.m4s\n'.codeUnits,
+        };
+        final range = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(req.headers.value('range') ?? '');
+        var from = 0, to = body.length;
+        if (range != null) {
+          (from, to) = (int.parse(range[1]!), (int.parse(range[2]!) + 1).clamp(0, body.length));
+          req.response
+            ..statusCode = HttpStatus.partialContent
+            ..headers.set('content-range', 'bytes $from-${to - 1}/${body.length}');
+        }
+        req.response.add(body.sublist(from, to));
+        await req.response.close();
+      });
+    });
+    tearDown(() => provider.close(force: true));
+
+    /// What the TV is told to load for [path], and the cast.
+    Future<(Map<String, dynamic>, ChromecastCast)?> load(String path, {MediaKind kind = MediaKind.movie}) async {
+      final (fake, why) = await FakeCastReceiver.start();
+      if (fake == null) {
+        markTestSkipped(why);
+        return null;
+      }
+      addTearDown(fake.close);
+      final loaded = <Map<String, dynamic>>[];
+      fake.onLoad = (media) {
+        loaded.add(media);
+        return FakeLoad.play;
+      };
+      final item = PlayItem(
+        url: 'http://127.0.0.1:${provider.port}$path',
+        title: 'Film',
+        ref: MediaRef(kind: kind, id: path, title: 'Film'),
+      );
+      final device = ChromecastDevice(id: 'fake', name: 'Fake TV', host: '127.0.0.1', port: fake.port);
+      final ChromecastCast cast;
+      try {
+        cast = await service.cast(device, item);
+      } on ChromecastRefused {
+        expect(loaded, isEmpty, reason: 'the TV is not asked to play it');
+        rethrow;
+      }
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      while (loaded.isEmpty && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      return (loaded.single, cast);
+    }
+
+    test('a TS film goes as DASH from this device', () async {
+      final got = await load('/film.ts');
+      if (got == null) return;
+      expect(got.$1['contentType'], 'application/dash+xml');
+      expect(got.$1['contentUrl'], allOf(endsWith('/index.mpd'), isNot(contains('film.ts'))));
+    });
+
+    test('an MP4 named .ts goes as the MP4 it is', () async {
+      final got = await load('/mp4.ts');
+      if (got == null) return;
+      expect(got.$1['contentType'], 'video/mp4');
+      expect(got.$1['contentUrl'], 'http://127.0.0.1:${provider.port}/mp4.ts');
+      expect(got.$2.plan.candidates.map((c) => c.route), [CastRoute.direct, CastRoute.progressive]);
+    });
+
+    test('one no TV plays is refused, by its format', () async {
+      final (fake, why) = await FakeCastReceiver.start();
+      if (fake == null) return markTestSkipped(why);
+      await fake.close();
+      await expectLater(
+        load('/mpeg2.ts'),
+        throwsA(isA<ChromecastRefused>().having((e) => e.plan.format, 'format', 'MPEG-2')),
+      );
+      expect(service.current.value, isNull);
+    });
+
+    test('a channel in fMP4 is told as such', () async {
+      final got = await load('/live.m3u8', kind: MediaKind.live);
+      if (got == null) return;
+      expect((got.$1['hlsSegmentFormat'], got.$1['hlsVideoSegmentFormat']), ('fmp4', 'fmp4'));
+    });
+  });
+
   test('another cast asked for while the first connects: only the second plays', () async {
     final (first, why) = await FakeCastReceiver.start();
     if (first == null) return markTestSkipped(why);

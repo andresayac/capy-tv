@@ -193,7 +193,7 @@ void main() {
       ]);
     });
 
-    for (final ext in ['avi', 'flv', 'wmv', 'mpg', 'ts']) {
+    for (final ext in ['avi', 'flv', 'wmv', 'mpg', 'm2ts']) {
       test('$ext is refused, with its format', () {
         final plan = castPlan(_vod('$_x/movie/u/p/9.$ext'));
         expect(plan.castable, isFalse);
@@ -201,6 +201,17 @@ void main() {
         expect(plan.format, ext);
       });
     }
+
+    test('a .ts film goes through this device, after an mp4 and before an mkv', () {
+      const ts = '$_x/movie/u/p/9.ts', mp4 = '$_x/movie/u/p/10.mp4', mkv = '$_x/movie/u/p/11.mkv';
+      expect(castPlan(_vod(ts)).candidates, const [
+        CastCandidate(url: ts, contentType: 'application/dash+xml', route: CastRoute.remux),
+      ]);
+      final urls = [
+        for (final c in castPlan(_vod(mkv, alternates: [ts, mp4])).candidates) c.url,
+      ];
+      expect(urls, [mp4, mp4, ts, mkv, mkv]);
+    });
 
     test('a refused file with a castable alternate casts the alternate', () {
       const mp4 = '$_x/movie/u/p/10.mp4';

@@ -9,6 +9,7 @@ import '../data/catalog.dart';
 import '../data/combined.dart';
 import '../data/library.dart';
 import '../data/m3u.dart';
+import '../data/settings.dart';
 import '../data/source.dart';
 import '../data/xtream.dart';
 import '../player/background_play.dart';
@@ -153,7 +154,7 @@ class ChromecastService {
     // only the player's queue had it, and a title's page sent it without
     if (currentCatalog.value?.source case final source?) item = item.withHeaders(source.headersFor);
     // Refused before what casts now is cut off for it
-    final plan = planFor(item);
+    var plan = planFor(item);
     if (!plan.castable) throw ChromecastRefused(plan);
     await _stopCurrent();
     final session = await CastSession.connect(device.host, port: device.port);
@@ -171,12 +172,47 @@ class ChromecastService {
       // On the interface the device reached this one through; it alone may fetch
       // F04-020: a relay that cannot start leaves no session open on the TV, with no one to end it
       try {
-        relay = await CastRelay.start(session.localAddress, allow: session.remoteAddress);
+        relay = await CastRelay.start(
+          session.localAddress,
+          allow: session.remoteAddress,
+          languages: await preferredAudioTags(),
+        );
       } on Object {
         await session.stop();
         rethrow;
       }
       if (generation != _generation) await givenUp(relay);
+    }
+    // Each served once: what the relay reads of it before the TV asks is kept for the TV
+    final urls = <CastCandidate, String>{};
+    String urlOf(CastCandidate c) => urls[c] ??= c.route == CastRoute.direct ? c.url : relay!.serve(c);
+    // What a .ts film is, by its bytes: many are an MP4 or an MKV with that name, which the TV takes
+    // as they are. Only while it is what comes first: the others are asked for only if that fails
+    final deadline = DateTime.now().add(inspectWait);
+    while (plan.candidates.firstOrNull?.route == CastRoute.remux) {
+      final c = plan.candidates.first;
+      urlOf(c);
+      final ({String? type, String? refused}) found;
+      try {
+        found = await relay!.inspect(c).timeout(deadline.difference(DateTime.now()));
+      } on Object {
+        break; // not read now: the TV asks for it, and says how it went
+      } finally {
+        if (generation != _generation) await givenUp(relay);
+      }
+      if (found == (type: null, refused: null)) break;
+      final rest = [if (found.type case final type?) ...c.asFile(type), ...plan.candidates.skip(1)];
+      plan = CastPlan(
+        rest,
+        refusal: rest.isEmpty ? CastRefusal.file : null,
+        format: rest.isEmpty ? found.refused : null,
+        mkv: rest.any((c) => c.isMatroska),
+      );
+    }
+    if (!plan.castable) {
+      await session.stop();
+      await relay?.close();
+      throw ChromecastRefused(plan);
     }
     // F04-006: what the stream's segments are (fMP4, packed audio), read from its playlists, as a
     // receiver takes Transport Stream unless told. Its first HLS candidate only: the others are
@@ -184,6 +220,7 @@ class ChromecastService {
     HlsFormat? format;
     final hls = plan.candidates.where((c) => c.route == CastRoute.hls).firstOrNull;
     if (hls != null) {
+      urlOf(hls);
       format = await relay!.formatOf(hls).timeout(formatWait, onTimeout: () => null).catchError((Object e) => null);
       if (generation != _generation) await givenUp(relay);
     }
@@ -191,7 +228,7 @@ class ChromecastService {
     final media = [
       for (final c in plan.candidates)
         CastMedia(
-          url: c.route == CastRoute.direct ? c.url : relay!.serve(c),
+          url: urlOf(c),
           contentType: c.contentType,
           live: c.live,
           hls: c.route == CastRoute.hls,
@@ -229,6 +266,10 @@ class ChromecastService {
   /// How long a cast waits to read what an HLS stream's segments are before it starts anyway.
   @visibleForTesting
   static Duration formatWait = const Duration(seconds: 5);
+
+  /// How long a cast waits to see what a .ts film is before it starts anyway.
+  @visibleForTesting
+  static Duration inspectWait = const Duration(seconds: 25);
 
   /// How [item] casts, knowing what the account it is of allows: an Xtream account with no HLS is
   /// told at once, rather than the TV trying for half a minute.

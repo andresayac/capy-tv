@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/chromecast/cast_plan.dart';
@@ -76,7 +77,8 @@ Future<void> _file(HttpRequest req, List<int> data, {String type = 'application/
     res.contentLength = data.length;
     if (req.method != 'HEAD') res.add(data);
   } else {
-    final start = int.parse(m[1]!), end = m[2]!.isEmpty ? data.length - 1 : int.parse(m[2]!);
+    final start = int.parse(m[1]!), last = data.length - 1;
+    final end = m[2]!.isEmpty ? last : min(last, int.parse(m[2]!));
     res
       ..statusCode = HttpStatus.partialContent
       ..headers.set('content-range', 'bytes $start-$end/${data.length}')
@@ -520,6 +522,79 @@ void main() {
       ),
       isNull,
     );
+    await relay.close();
+    await provider.close();
+  });
+
+  test('a TS film: its manifest and its pieces, read through where the redirect led', () async {
+    final film = File('test/fixtures/film_h265.ts').readAsBytesSync();
+    final provider = await _Provider.start((req) async {
+      if (req.uri.path == '/movie/u/p/9.ts') return req.response.redirect(Uri.parse('/cdn/9.ts'));
+      await _file(req, film);
+    });
+    final relay = await CastRelay.start(loopback, allow: loopback);
+    final c = CastCandidate(
+      url: provider.url('/movie/u/p/9.ts'),
+      contentType: 'application/dash+xml',
+      route: CastRoute.remux,
+      headers: const {'User-Agent': 'VLC'},
+    );
+    final index = relay.serve(c);
+    expect(await relay.inspect(c), (type: null, refused: null));
+    final got = await _fetch(index);
+    expect(got.headers.value('content-type'), 'application/dash+xml');
+    expect(got.headers.value('access-control-allow-origin'), '*');
+    expect(utf8.decode(got.body), allOf(contains('<MPD'), isNot(contains('/movie/'))));
+    for (final (path, type) in [
+      ('v/init.mp4', 'video/mp4'),
+      ('a/init.mp4', 'audio/mp4'),
+      ('v/1.m4s', 'video/mp4'),
+      ('a/1.m4s', 'audio/mp4'),
+    ]) {
+      final url = Uri.parse(index).resolve(path).toString();
+      final piece = await _fetch(url), head = await _fetch(url, method: 'HEAD');
+      expect((piece.status, piece.headers.value('content-type')), (200, type), reason: path);
+      expect(String.fromCharCodes(piece.body, 4, 8), path.endsWith('.mp4') ? 'ftyp' : 'moof');
+      expect((head.headers.contentLength, head.body.length), (piece.body.length, 0));
+    }
+    for (final path in ['v/99.m4s', 'v/x.m4s', 'x/1.m4s', 'v']) {
+      expect((await _fetch(Uri.parse(index).resolve(path).toString())).status, HttpStatus.notFound, reason: path);
+    }
+    expect(provider.count('/movie/u/p/9.ts'), 1, reason: 'the rest goes where the redirect led');
+    expect(provider.asked.every((a) => a.headers.value('user-agent') == 'VLC'), isTrue);
+    await relay.close();
+    await provider.close();
+  });
+
+  test('a file named .ts is what its bytes say', () async {
+    final files = {
+      '/mp4.ts': [0, 0, 0, 32, ...'ftypisom'.codeUnits],
+      '/mkv.ts': [0x1a, 0x45, 0xdf, 0xa3, 1, 0, 0, 0],
+      '/webm.ts': [0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x84, ...'webm'.codeUnits],
+      '/avi.ts': 'RIFF1234AVI '.codeUnits,
+      '/other.ts': 'what is this'.codeUnits,
+      '/mpeg2.ts': File('test/fixtures/film_mpeg2.ts').readAsBytesSync(),
+    };
+    final provider = await _Provider.start((req) async {
+      if (files[req.uri.path] case final bytes?) return _file(req, bytes);
+      req.response.statusCode = HttpStatus.forbidden;
+      await req.response.close();
+    });
+    final relay = await CastRelay.start(loopback, allow: loopback);
+    Future<({String? type, String? refused})> inspect(String path) {
+      final c = CastCandidate(url: provider.url(path), contentType: 'application/dash+xml', route: CastRoute.remux);
+      relay.serve(c);
+      return relay.inspect(c);
+    }
+
+    expect(await inspect('/mp4.ts'), (type: 'video/mp4', refused: null));
+    expect(await inspect('/mkv.ts'), (type: 'video/x-matroska', refused: null));
+    expect(await inspect('/webm.ts'), (type: 'video/webm', refused: null));
+    expect(await inspect('/avi.ts'), (type: null, refused: 'AVI'));
+    expect(await inspect('/other.ts'), (type: null, refused: 'ts'));
+    expect(await inspect('/mpeg2.ts'), (type: null, refused: 'MPEG-2'));
+    await expectLater(inspect('/gone.ts'), throwsA(isA<HttpException>()));
+    expect(relay.refused, HttpStatus.forbidden);
     await relay.close();
     await provider.close();
   });

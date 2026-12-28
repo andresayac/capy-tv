@@ -75,6 +75,13 @@ notification with its controls stays while it casts.
 - **Movies and episodes** go to the TV as they are (mp4 first among a title's versions; mkv may not
   play, and says so). The TV fetches them itself, so it gets the provider's address with the
   account in it. A copy that needs the app's own headers goes through the relay below.
+- **Films in `.ts`**, which a Chromecast does not play (and no H.265 in TS at all), go through this
+  device too, which must stay on meanwhile: it puts their picture and sound, as they are, into the
+  MP4 pieces of a DASH stream, reading only the parts the TV asks for, so jumping about and resuming
+  work. H.264 and H.265 with AAC or AC-3 sound, in the profile's audio language when the film has it;
+  its subtitles do not go. H.265 needs a TV that plays it: a Chromecast Ultra or one with Google TV,
+  not the older ones. A file named `.ts` that is really an MP4 or an MKV, as many are, goes to the TV
+  as what it is.
 - **Live channels** from Xtream accounts are asked for as HLS and go through a relay on this device,
   which adds what the TV's player needs (CORS) and leaves out what trips it up. This device must
   stay on and on the TV's network meanwhile. Channels only offered as plain TS, catch-up and
@@ -86,7 +93,7 @@ notification with its controls stays while it casts.
 - A profile with a time per day sends nothing elsewhere (a Chromecast or another device of the account), as that time would not be counted.
 
 Beta: tested against a fake receiver that speaks the protocol (`app/test/support/fake_cast_receiver.dart`)
-and the relay in a real browser with Shaka Player, not yet on a real Chromecast. Whether a plain
+and the relay, films in `.ts` included, in a real browser with Shaka Player, not yet on a real Chromecast. Whether a plain
 `http://` stream plays is the TV's call. Code: `app/lib/chromecast/`, `app/lib/ui/cast_screen.dart`.
 
 ### Updates from your server

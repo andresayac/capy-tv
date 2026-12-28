@@ -26,6 +26,16 @@ const _languageTags = {
   'ita': 'ita,it',
 };
 
+/// The tags of the audio language asked for, the profile's own or the app's, the usual one first;
+/// none when it is left to the stream.
+Future<List<String>> preferredAudioTags() async {
+  final code =
+      ProfileStore.instance.current.audioLanguage ??
+      (await SharedPreferences.getInstance()).getString('audioLanguage') ??
+      '';
+  return code.isEmpty ? const [] : languageTagsFor(code).split(',');
+}
+
 /// App-wide preferences.
 class AppSettings extends ChangeNotifier {
   AppSettings._(this._prefs);

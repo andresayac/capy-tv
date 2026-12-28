@@ -9,24 +9,27 @@ import 'package:flutter/foundation.dart';
 import '../data/provider_client.dart';
 import 'cast_plan.dart';
 import 'hls_rewrite.dart';
+import 'ts_film.dart';
 import 'ts_filter.dart';
 
 /// Streams a cast receiver cannot take from the provider itself, served by this device on the
 /// local network: HLS with the CORS headers the receiver's player needs and its playlists pointing
-/// back here, and files the provider only hands over with its own headers. The provider's address,
-/// credentials included, never reaches the receiver.
+/// back here, files the provider only hands over with its own headers, and films in TS, which it does
+/// not play as they are (see [TsFilm]). The provider's address, credentials included, never reaches
+/// the receiver.
 ///
 /// Plain http: a receiver does not start a stream from a self-signed https server. Each served
 /// candidate has its own random token, and only the receiver may fetch. Provider connections are
 /// opened as the receiver asks for them, never limited here. The cookies the provider sets for a
 /// candidate go back with its later requests, as when mpv plays it here.
 class CastRelay {
-  CastRelay._(this._server, this._allow, String userAgent) {
+  CastRelay._(this._server, this._allow, String userAgent, this._languages) {
     _client.userAgent = userAgent;
   }
 
   final HttpServer _server;
   final InternetAddress? _allow;
+  final List<String> _languages;
   final _client = providerHttpClient();
   final _targets = <String, _Target>{}; // by token
   var _closed = false;
@@ -40,19 +43,30 @@ class CastRelay {
   /// Plain http on [bindTo] (the cast link's local address), port 0; every path under a 128-bit
   /// random token; only [allow] (the receiver's address) may fetch, when given. The provider is
   /// told [userAgent] unless a candidate's headers say otherwise: mpv's own, as when it plays here.
-  static Future<CastRelay> start(InternetAddress bindTo, {InternetAddress? allow, String userAgent = 'libmpv'}) async {
+  /// Of a TS film's audio, the first in one of [languages] is sent (see [TsFilm.open]).
+  static Future<CastRelay> start(
+    InternetAddress bindTo, {
+    InternetAddress? allow,
+    String userAgent = 'libmpv',
+    List<String> languages = const [],
+  }) async {
     final server = await HttpServer.bind(bindTo, 0);
-    final relay = CastRelay._(server, allow, userAgent);
+    final relay = CastRelay._(server, allow, userAgent, languages);
     server.listen(relay._handle, onError: (Object _) {});
     return relay;
   }
 
-  /// The URL the receiver loads: a rewritten HLS playlist, or the file with Range passed through.
+  /// The URL the receiver loads: a rewritten HLS playlist, a TS film's manifest, or the file with
+  /// Range passed through.
   /// A direct candidate needs no relay: its own URL.
   String serve(CastCandidate candidate) {
     if (_closed) throw StateError('The relay is closed');
     if (candidate.route == CastRoute.direct) return candidate.url;
-    final name = candidate.route == CastRoute.hls ? 'index.m3u8' : 'v${_fileSuffix(candidate)}';
+    final name = switch (candidate.route) {
+      CastRoute.hls => 'index.m3u8',
+      CastRoute.remux => 'index.mpd',
+      _ => 'v${_fileSuffix(candidate)}',
+    };
     final target = _Target(_token(), candidate, name);
     _targets[target.token] = target;
     return _url(target, name);
@@ -77,6 +91,104 @@ class CastRelay {
     final format = hlsFormatOf(video);
     final apart = audio == null ? null : (await _first(t, [audio])).text;
     return apart == null ? format : HlsFormat(hlsFormatOf(apart).segment, format.video);
+  }
+
+  /// What the file of remux [candidate] (given to [serve] first) is by its first bytes, whatever its
+  /// name says: providers give MP4 and MKV files as .ts too. The [type] to load it as when the
+  /// receiver may play it as it is; neither when it is a TS film that can be served; or what it is
+  /// that no receiver plays, in [refused]. Throws when it cannot be read now.
+  Future<({String? type, String? refused})> inspect(CastCandidate candidate) async {
+    final t = _targets.values.firstWhere((t) => t.candidate == candidate && !t.revoked);
+    try {
+      await _film(t);
+      return (type: null, refused: null);
+    } on _OtherFile catch (e) {
+      return (type: e.type, refused: e.type == null ? e.name ?? 'ts' : null);
+    } on TsFilmException catch (e) {
+      return (type: null, refused: e.codec ?? 'ts');
+    }
+  }
+
+  /// [t]'s film, opened once; one that failed is tried again when next asked for.
+  Future<TsFilm> _film(_Target t) => t.film ??= () async {
+    try {
+      // The first bytes are the film's too
+      final (:bytes, :size) = await _range(t, 0, TsFilm.firstRead);
+      if (_otherFile(bytes) case final other?) throw other;
+      return await TsFilm.open(
+        (start, end) async => start == 0 && end == bytes.length ? bytes : (await _range(t, start, end)).bytes,
+        size,
+        languages: _languages,
+      );
+    } on Object {
+      t.film = null;
+      rethrow;
+    }
+  }();
+
+  /// Bytes [start] up to [end] of [t]'s file, and the [size] of it all. From where it came from last
+  /// time, after redirects; failing that from its own address, which may lead elsewhere by now.
+  Future<({Uint8List bytes, int size})> _range(_Target t, int start, int end) async {
+    final own = Uri.parse(t.candidate.url);
+    Object failed = const HttpException('Not read');
+    for (final url in [t.resolved[''] ?? own, own]) {
+      try {
+        final f = await _open(t, url, media: true, extra: {HttpHeaders.rangeHeader: 'bytes=$start-${end - 1}'});
+        try {
+          final rs = f.response!;
+          if (rs.statusCode >= 400) _refused = rs.statusCode;
+          final m = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(rs.headers.value('content-range') ?? '');
+          if (rs.statusCode != HttpStatus.partialContent || m == null || int.parse(m[1]!) != start) {
+            throw HttpException('No range of it: ${rs.statusCode}');
+          }
+          final size = int.parse(m[3]!), length = min(end, size) - start;
+          final bytes = BytesBuilder(copy: false);
+          await for (final chunk in f.body.timeout(_idle)) {
+            bytes.add(chunk);
+            if (bytes.length > length) throw const HttpException('More than asked for');
+          }
+          if (bytes.length != length) throw const HttpException('Cut short');
+          t.remember('', f.url);
+          return (bytes: bytes.takeBytes(), size: size);
+        } finally {
+          _release(t, f);
+        }
+      } on _Revoked {
+        rethrow;
+      } on Object catch (e) {
+        failed = e;
+      }
+    }
+    throw failed;
+  }
+
+  /// [path] of a TS film: its manifest, or a piece of its picture (v) or its sound (a).
+  Future<void> _piece(HttpRequest req, _Target t, List<String> path) async {
+    final film = await _film(t);
+    final Uint8List bytes;
+    var type = 'application/dash+xml';
+    if (path case [final name] when name == t.name) {
+      bytes = utf8.encode(film.manifest());
+    } else if (path case [final kind && ('v' || 'a'), final name]) {
+      type = kind == 'v' ? 'video/mp4' : 'audio/mp4';
+      final n = name.endsWith('.m4s') ? int.tryParse(name.substring(0, name.length - 4)) : null;
+      if (name == 'init.mp4') {
+        bytes = kind == 'v' ? film.videoInit : film.audioInit;
+      } else if (n != null && n >= 0 && n < film.segments) {
+        final cut = await film.segment(n);
+        bytes = kind == 'v' ? cut.video : cut.audio;
+      } else {
+        return _end(req.response, HttpStatus.notFound);
+      }
+    } else {
+      return _end(req.response, HttpStatus.notFound);
+    }
+    req.response
+      ..headers.set(HttpHeaders.contentTypeHeader, type)
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache')
+      ..contentLength = bytes.length;
+    if (req.method != 'HEAD') req.response.add(bytes);
+    await req.response.close();
   }
 
   /// Whether the receiver ever reached it: no, and a cast that cannot play was kept from this
@@ -155,6 +267,7 @@ class CastRelay {
   }
 
   Future<void> _route(HttpRequest req, _Target t, List<String> path) async {
+    if (t.candidate.route == CastRoute.remux) return _piece(req, t, path);
     final id = path.length == 2 ? path[1].split('.').first : null;
     final link = id == null ? null : t.links[id];
     switch (path) {
@@ -435,13 +548,35 @@ String _suffix(Uri url) {
 }
 
 String _fileSuffix(CastCandidate c) => switch (_suffix(Uri.tryParse(c.url) ?? Uri())) {
-  '' => switch (c.contentType) {
+  '' || '.ts' => switch (c.contentType) {
     'video/webm' => '.webm',
     'video/x-matroska' => '.mkv',
     _ => '.mp4',
   },
   final s => s,
 };
+
+/// A file named .ts that is none: the [type] to load it as when the receiver may play it, else only
+/// its [name], when known.
+class _OtherFile implements Exception {
+  const _OtherFile({this.type, this.name});
+
+  final String? type, name;
+}
+
+/// What [head], the first bytes of a file, says it is; null for a transport stream.
+_OtherFile? _otherFile(Uint8List head) {
+  if (head.length > 188 && head[0] == 0x47 && head[188] == 0x47) return null;
+  String text(int from, int to) => String.fromCharCodes(head, min(from, head.length), min(to, head.length));
+  if (text(4, 8) == 'ftyp') return const _OtherFile(type: 'video/mp4');
+  if (text(0, 4) == '\x1a\x45\xdf\xa3') {
+    return _OtherFile(type: text(0, 64).contains('webm') ? 'video/webm' : 'video/x-matroska');
+  }
+  if (text(0, 4) == 'RIFF') return const _OtherFile(name: 'AVI');
+  if (text(0, 3) == 'FLV') return const _OtherFile(name: 'FLV');
+  if (text(0, 4) == '\x00\x00\x01\xba') return const _OtherFile(name: 'MPEG');
+  return const _OtherFile();
+}
 
 /// [first], then what [more] brings.
 Stream<List<int>> _rest(List<int> first, StreamIterator<List<int>> more) async* {
@@ -472,6 +607,7 @@ class _Target {
   final String token, name;
   final CastCandidate candidate;
   final links = HlsLinks();
+  Future<TsFilm>? film; // a remux candidate's, once asked for
   final resolved = <String, Uri>{}; // a playlist's address after redirects, by id ('' the first), oldest first
   final moved = <String, String>{}; // a playlist the receiver asks for by id -> the one a fresh master has there
   final cookies = _Cookies();
