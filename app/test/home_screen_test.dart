@@ -408,6 +408,89 @@ void main() {
     });
   });
 
+  // A TV stick has no room for two catalogs: the old one goes before the new one comes
+  for (final (what, failing) in [
+    ('the panel down', (String? _) => true),
+    ('one list failing', (String? action) => action == 'get_vod_streams'),
+  ]) {
+    testWidgets('an update that fails on a low-memory device, $what, goes back to the lists on disk', (t) async {
+      lowMemory = true;
+      addTearDown(() => lowMemory = false);
+      final real = HttpOverrides.current;
+      HttpOverrides.global = _LoopbackOnly();
+      addTearDown(() => HttpOverrides.global = real);
+      final folder = Directory.systemTemp.createTempSync('home_screen');
+      addTearDown(() async {
+        // What the last source still writes there may hold a file a moment longer, on Windows
+        for (var i = 0; folder.existsSync(); i++) {
+          try {
+            folder.deleteSync(recursive: true);
+          } on FileSystemException {
+            if (i > 40) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      });
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(paths, (_) async => folder.path);
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(paths, null));
+      var down = false;
+      final server = (await t.runAsync(() => HttpServer.bind(InternetAddress.loopbackIPv4, 0)))!;
+      server.listen((r) async {
+        final action = r.uri.queryParameters['action'];
+        if (down && failing(action)) {
+          r.response.statusCode = 503;
+        } else {
+          r.response.write(switch (action) {
+            null => '{"user_info":{"auth":1,"status":"Active"},"server_info":{"timezone":"UTC"}}',
+            'get_live_categories' ||
+            'get_vod_categories' ||
+            'get_series_categories' => '[{"category_id":"1","category_name":"All"}]',
+            'get_live_streams' => '[{"num":1,"name":"News","stream_id":"1","category_id":"1"}]',
+            'get_vod_streams' => '[{"num":1,"name":"Zorro","stream_id":"5","category_id":"1"}]',
+            'get_series' => '[{"num":1,"name":"Show","series_id":"7","category_id":"1"}]',
+            _ => '[]',
+          });
+        }
+        await r.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final playlist = Playlist(
+        id: 'p',
+        name: 'L',
+        type: PlaylistType.xtream,
+        url: 'http://127.0.0.1:${server.port}',
+        username: 'u',
+        password: 'p',
+      );
+      await _open(t, _Source(), playlist: playlist);
+
+      Future<Object?> update() async {
+        Object? ended;
+        await t.runAsync(() async {
+          unawaited(openPlaylist.value!.refresh().then<void>((v) => ended = v, onError: (Object e) => ended = e));
+          for (var i = 0; i < 300 && ended == null; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        });
+        await _settle(t);
+        return ended;
+      }
+
+      expect(await update(), isA<({int movies, int series, int channels})>(), reason: 'kept on disk from now on');
+      final before = currentCatalog.value;
+      down = true;
+      expect(await update(), isA<SourceException>(), reason: 'said all the same');
+      expect(currentCatalog.value, isNot(before));
+      final data = currentCatalog.value!.loaded!;
+      expect([for (final c in data.live) c.name], ['News']);
+      expect([for (final m in data.movies) m.name], ['Zorro']);
+      expect([for (final s in data.series) s.name], ['Show']);
+      expect(openPlaylist.value!.updating.value, isFalse, reason: 'and it can be asked for again');
+    });
+  }
+
   group('Live TV', () {
     testWidgets('out of sight asks nothing of the provider', (t) async {
       final source = _Source();

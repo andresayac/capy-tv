@@ -259,11 +259,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// The provider's lists again, whatever their age: fetched in the background and, once in, shown
   /// instead of the ones there were (the tabs are built anew from them). Throws if the provider
-  /// cannot be reached; the old lists stay, except on a low-memory device (a TV stick), which has
-  /// no room for both: there the old ones go as the new ones are asked for. Says how many titles
-  /// and channels are new.
+  /// cannot be reached; the old lists stay. A low-memory device (a TV stick) has no room for both:
+  /// there the old ones go as the new ones are asked for, and come back from the copies on disk if
+  /// those fail ([_showKept]). Says how many titles and channels are new.
   Future<({int movies, int series, int channels})> _refresh() => _refreshing ??= () async {
     _updating.value = true;
+    try {
+      return await _bringNew();
+    } on Object {
+      // The old ones had gone by then. Here and not in [_bringNew], over by now: what it still held
+      // of the new ones would not fit beside those on disk
+      if (_incoming != null && _incoming == _source) await _showKept();
+      rethrow;
+    } finally {
+      _refreshing = null;
+      // One that did not take the old one's place is for nobody: without this it would go on
+      // asking a panel that is down for its login
+      if (_incoming case final Closable c when !identical(c, _source)) c.close();
+      _incoming = null;
+      if (mounted) _updating.value = false;
+    }
+  }();
+
+  Future<({int movies, int series, int channels})> _bringNew() async {
     Catalog? fresh;
     try {
       // Of the old lists, only what tells what is new: the lists themselves need not stay
@@ -285,24 +303,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _incoming = source;
       if (!mounted) throw StateError('closed');
       final catalog = fresh = Catalog(source);
-      void showNew() {
-        _catalog.close();
-        setState(() {
-          _held = _inMenu;
-          _source = source;
-          _catalog = catalog;
-          _generation++;
-          _listsAt = DateTime.now();
-        });
-        currentCatalog.value = catalog;
-        currentAiring.value = Airing.of(source);
-      }
 
       // As updatesListsOnReturn says: the old catalog and the new one do not fit in a stick at once.
       // The old source lets go of its lists too, the same objects the old catalog had
       if (lowMemory) {
         final old = _source;
-        showNew();
+        _show(source, catalog);
         if (old case final ListHolder h) h.forgetLists();
       }
       final data = await catalog.load();
@@ -319,24 +325,61 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         channels: {for (final c in data.live) c.id}.difference(had.channels).length,
       );
       if (!mounted) return news;
-      final focused = FocusManager.instance.primaryFocus;
-      final inTab = focused == null || focused is FocusScopeNode || _scopes[_tab].hasFocus;
-      if (!lowMemory) showNew();
+      final inTab = _focusInTab;
+      if (_source != source) _show(source, catalog);
       unawaited(_loadGuide(source));
-      // What had the remote's focus is gone: the tab's first item gets it. Not from the side menu,
-      // which is as it was
       if (inTab) _select(_tab);
       return news;
     } finally {
       if (fresh != _catalog) fresh?.close(); // it did not come to be shown
-      _refreshing = null;
-      // One that did not take the old one's place is for nobody: without this it would go on
-      // asking a panel that is down for its login
-      if (_incoming case final Closable c when !identical(c, _source)) c.close();
-      _incoming = null;
-      if (mounted) _updating.value = false;
     }
-  }();
+  }
+
+  /// [source]'s lists in every tab, in place of the ones there were.
+  void _show(ContentSource source, Catalog catalog) {
+    _catalog.close();
+    setState(() {
+      _held = _inMenu;
+      _source = source;
+      _catalog = catalog;
+      _generation++;
+      _listsAt = DateTime.now();
+    });
+    currentCatalog.value = catalog;
+    currentAiring.value = Airing.of(source);
+  }
+
+  /// Whether what has the remote's focus goes as the tabs are built anew: the tab's first item gets
+  /// it then ([_select]). Not from the side menu, which stays as it was.
+  bool get _focusInTab {
+    final focused = FocusManager.instance.primaryFocus;
+    return focused == null || focused is FocusScopeNode || _scopes[_tab].hasFocus;
+  }
+
+  /// An update failed on a device with no room for two catalogs, whose old one had gone by then: the
+  /// tabs were left empty, or saying the provider did not answer, with its lists still on disk. Those
+  /// are shown, as when the playlist opens with the provider down. What went wrong is for who asked
+  /// for the update to say.
+  Future<void> _showKept() async {
+    if (!mounted) return;
+    final liveFormat = SettingsScope.of(context).liveFormat;
+    // What did come of the new ones goes first: it does not fit beside those on disk either
+    if (_source case final ListHolder h) h.forgetLists();
+    try {
+      final source = await PlaylistSession.kept(widget.playlist, ProfileStore.instance.current, liveFormat: liveFormat);
+      if (!mounted) {
+        if (source case final Closable c) c.close();
+        return;
+      }
+      final catalog = Catalog(source);
+      final inTab = _focusInTab;
+      _show(source, catalog);
+      await catalog.load();
+      if (mounted && inTab) _select(_tab);
+    } on Object {
+      // Nothing kept either: the tabs say so, and Retry asks again
+    }
+  }
 
   /// The profile this playlist was opened for, as it was then.
   late final Profile _profile;

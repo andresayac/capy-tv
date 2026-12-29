@@ -58,6 +58,15 @@ class PlaylistSession {
     return source;
   }
 
+  /// [p]'s lists as they are kept on the device, however old, for an update that failed where the old
+  /// ones had already gone (a device with no room for both): asked of the provider only if there are
+  /// none kept.
+  static Future<ContentSource> kept(Playlist p, Profile profile, {required String liveFormat}) async {
+    final source = await sourceFor(p, profile, liveFormat: liveFormat);
+    if (source case final XtreamSource x) x.loginInBackground();
+    return source;
+  }
+
   /// Its library is the open one ([currentLibrary]) from now on.
   void publish() => currentLibrary.value = library;
 
