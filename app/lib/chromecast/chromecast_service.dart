@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
+// The count its players keep of who needs the device awake: see _keepAwake
+// ignore: implementation_imports
+import 'package:media_kit_video/src/utils/wakelock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../data/catalog.dart';
 import '../data/combined.dart';
@@ -56,6 +58,13 @@ class ChromecastCast {
   var _over = false;
 
   ValueListenable<CastStatus> get status => session.status;
+
+  /// Whether the profile and the playlist open now are the ones it was cast from. In others, a kids
+  /// profile say, what it is is not shown, and it does not play here.
+  bool get isOfOpenLibrary {
+    final own = _library, open = currentLibrary.value;
+    return own?.profileId == open?.profileId && own?.playlistId == open?.playlistId;
+  }
 }
 
 /// The notification's words, in the app's language: "Casting to" its device, and its buttons'.
@@ -95,6 +104,10 @@ class ChromecastService {
   /// The device the latest cast goes to; none after a stop. A cast given up while it connected
   /// leaves the receiver's app running when a newer one goes to the same device, which joins it.
   String? _castingTo;
+
+  /// The TVs still being told to stop, by the device's id: a cast to one of them waits for it, as a
+  /// late STOP would end the receiver's app it joined.
+  final _stopping = <String, Future<void>>{};
 
   /// Looks for Chromecasts while "Send to" shows them, until [stopDiscovery]: each time afresh, so
   /// a search that failed or stalled before gets another go rather than none until a restart. On
@@ -157,6 +170,7 @@ class ChromecastService {
     var plan = planFor(item);
     if (!plan.castable) throw ChromecastRefused(plan);
     await _stopCurrent();
+    await _stopping[device.id];
     final session = await CastSession.connect(device.host, port: device.port);
     // Stopped, or another cast asked for, while it connected: the TV does not start. A newer one
     // to this same TV has joined the receiver's app: let go of it without stopping it
@@ -248,6 +262,12 @@ class ChromecastService {
           hlsFormat: c == hls ? format : null,
         ),
     ];
+    // Over already, closed at the TV while its stream was read: nothing would say so again, and it
+    // would stay as the one on now
+    if (session.status.value case CastStatus(phase: CastPhase.ended, :final end)) {
+      await relay?.close();
+      throw CastException(end ?? CastEnd.stopped);
+    }
     final cast = ChromecastCast._(device, item, session, relay, plan, words, lib);
     current.value = cast;
     BackgroundPlay.claim(
@@ -350,19 +370,16 @@ class ChromecastService {
     if (st.phase == CastPhase.ended) _end(cast);
   }
 
-  var _awake = false;
+  final _awake = Wakelock();
 
   /// While the TV takes the stream through this device (the relay), it must not sleep: a laptop or
   /// a TV box with no player of its own on would, and the TV be left with nothing. Phones and
-  /// tablets have the notification's service to keep them going.
+  /// tablets have the notification's service to keep them going. Counted with the players here, for
+  /// the device has one such lock: a film paused or closed here does not let go of it for the TV,
+  /// nor the end of a cast for a film.
   void _keepAwake(bool on) {
-    if (on == _awake || BackgroundPlay.available) return;
-    _awake = on;
-    unawaited(
-      (on ? WakelockPlus.enable() : WakelockPlus.disable()).catchError(
-        (Object e) => debugPrint('chromecast: wakelock: $e'),
-      ),
-    );
+    if (BackgroundPlay.available) return;
+    on ? _awake.enable() : _awake.disable();
   }
 
   /// A cast that is over lets go of everything: the receiver's app, the relay, the notification.
@@ -393,6 +410,11 @@ class ChromecastService {
         title: cast.item.title,
         subtitle: words.castingTo,
         playing: st.phase == CastPhase.playing,
+        // The TV takes the stream through here while it loads and buffers too, then most of all
+        awake: switch (st.phase) {
+          CastPhase.paused || CastPhase.idle || CastPhase.ended => false,
+          _ => true,
+        },
         position: st.position,
         duration: st.duration ?? Duration.zero,
         live: cast.item.isLive,
@@ -440,7 +462,8 @@ class ChromecastService {
     BackgroundPlay.release(cast);
   }
 
-  /// Stops what casts, on the TV too, and a cast still connecting.
+  /// Stops what casts, on the TV too, and a cast still connecting. A TV that does not answer is not
+  /// waited for: it is told on its own.
   Future<void> stop() async {
     _generation++;
     _castingTo = null;
@@ -464,11 +487,19 @@ class ChromecastService {
     current.value = null;
     _quiet(cast);
     _keepAwake(false);
-    try {
-      await cast.session.stop();
-    } on Object catch (e) {
-      debugPrint('chromecast: stop: $e'); // the TV is gone anyway
-    }
+    final id = cast.device.id;
+    late final Future<void> told;
+    told = _stopping[id] = cast.session
+        .stop()
+        .catchError((Object e) => debugPrint('chromecast: stop: $e')) // the TV is gone anyway
+        .whenComplete(() {
+          if (identical(_stopping[id], told)) _stopping.remove(id);
+        });
     await cast._relay?.close();
+    await told.timeout(stopWait, onTimeout: () {});
   }
+
+  /// How long a stop waits for the TV to answer, before the app goes on without it.
+  @visibleForTesting
+  static const stopWait = Duration(seconds: 1);
 }

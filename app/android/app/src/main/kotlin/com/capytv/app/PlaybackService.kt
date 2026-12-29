@@ -36,6 +36,7 @@ class PlaybackService : Service() {
         val subtitle: String,
         val art: Bitmap?,
         val playing: Boolean,
+        val awake: Boolean, // the CPU and the Wi-Fi are needed: a cast needs them while it buffers too
         val positionMs: Long,
         val durationMs: Long,
         val live: Boolean,
@@ -92,7 +93,7 @@ class PlaybackService : Service() {
     private lateinit var session: MediaSession
 
     // A stream (heard here, or relayed to a Chromecast) keeps coming with the screen off: the CPU
-    // and the Wi-Fi stay awake while it plays, not while it is paused
+    // and the Wi-Fi stay awake while it plays or buffers, not while it is paused
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private lateinit var audio: AudioManager
@@ -229,9 +230,9 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Awake while it plays; paused, the device may sleep. */
-    private fun stayAwake(playing: Boolean) {
-        if (playing) {
+    /** Awake while it needs to be; paused, the device may sleep. */
+    private fun stayAwake(on: Boolean) {
+        if (on) {
             if (wake?.isHeld == false) wake?.acquire()
             if (wifi?.isHeld == false) wifi?.acquire()
         } else {
@@ -267,7 +268,7 @@ class PlaybackService : Service() {
     fun refresh() {
         val n = now ?: return stopSelf()
         hear(!n.remote)
-        stayAwake(n.playing)
+        stayAwake(n.awake)
         // Lost for good to another app, then played again: the focus is not ours until asked
         if (n.playing && !n.remote && !hasFocus) requestFocus()
         session.setMetadata(

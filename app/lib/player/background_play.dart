@@ -40,7 +40,8 @@ abstract final class BackgroundPlay {
   /// does not have them. [remote]: it plays elsewhere, so no audio focus is taken here and headphones
   /// coming out do not pause it. False when Android would not start them: the app was in the
   /// background (from Android 12 on); true otherwise, or where there are none. [sameArt]: the
-  /// picture is the one sent last time, not sent nor decoded again (a pause, a seek).
+  /// picture is the one sent last time, not sent nor decoded again (a pause, a seek). [awake]: the
+  /// CPU and the Wi-Fi stay on with the screen off; as [playing] when not said.
   static Future<bool> show(
     Object owner, {
     required String title,
@@ -48,6 +49,7 @@ abstract final class BackgroundPlay {
     Uint8List? art,
     bool sameArt = false,
     required bool playing,
+    bool? awake,
     required Duration position,
     required Duration duration,
     required bool live,
@@ -69,6 +71,7 @@ abstract final class BackgroundPlay {
           'art': art,
           'sameArt': sameArt,
           'playing': playing,
+          'awake': awake ?? playing,
           'position': position.inMilliseconds,
           'duration': duration.inMilliseconds,
           'live': live,

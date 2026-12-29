@@ -144,6 +144,7 @@ class MainActivity : FlutterActivity() {
                                     call.argument<ByteArray>("art")?.let { art(it) }.also { lastArt = it }
                                 },
                                 playing = call.argument<Boolean>("playing") ?: false,
+                                awake = call.argument<Boolean>("awake") ?: false,
                                 positionMs = call.argument<Number>("position")?.toLong() ?: 0,
                                 durationMs = call.argument<Number>("duration")?.toLong() ?: 0,
                                 live = call.argument<Boolean>("live") ?: false,

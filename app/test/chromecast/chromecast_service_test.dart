@@ -1,5 +1,6 @@
 // The one cast at a time: one asked for and then stopped, or replaced, while it still connects
 // never starts on the TV.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +11,13 @@ import 'package:iptv_player/chromecast/chromecast_service.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/xtream.dart';
 import 'package:iptv_player/player/play.dart';
+// The count media_kit's players keep of who needs the device awake
+// ignore: implementation_imports
+import 'package:media_kit_video/src/utils/wakelock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+// ignore: depend_on_referenced_packages
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 import '../support/fake_cast_receiver.dart';
 
@@ -26,6 +33,25 @@ class _CountingDiscovery implements CastDiscovery {
 
   @override
   Future<void> stop() async => stops++;
+}
+
+/// The device's one wakelock, on or off.
+class _FakeWakelock extends WakelockPlusPlatformInterface {
+  var on = false;
+
+  @override
+  Future<void> toggle({required bool enable}) async => on = enable;
+
+  @override
+  Future<bool> get enabled async => on;
+}
+
+Future<void> _eventually(bool Function() check, String what) async {
+  final end = DateTime.now().add(const Duration(seconds: 20)); // slow under the whole suite
+  while (!check()) {
+    if (DateTime.now().isAfter(end)) fail('$what did not happen in time');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
 }
 
 PlayItem _movie(String id) => PlayItem(
@@ -98,12 +124,55 @@ void main() {
     await fake.close();
   });
 
+  test('a TV that is gone does not hold up a stop, and a cast to it waits for that stop', () async {
+    final (fake, why) = await FakeCastReceiver.start();
+    if (fake == null) return markTestSkipped(why);
+    final (other, _) = await FakeCastReceiver.start();
+    final device = ChromecastDevice(id: 'gone', name: 'Gone', host: '127.0.0.1', port: fake.port);
+    final cast = await service.cast(device, _movie('1'));
+    await _eventually(() => cast.status.value.phase == CastPhase.playing, 'playing');
+    await fake.close();
+    // It takes the connection and never answers, as one with no network does
+    final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, fake.port);
+    final held = <Socket>[];
+    silent.listen(held.add);
+    await _eventually(() => cast.status.value.phase == CastPhase.reconnecting, 'the drop');
+    final clock = Stopwatch()..start();
+    await service.stop();
+    expect(clock.elapsed, lessThan(ChromecastService.stopWait + const Duration(seconds: 3)));
+    expect(service.current.value, isNull);
+
+    // The same TV again: not before the stop, which would end what it joined, is through
+    var failed = false;
+    final again = expectLater(
+      service.cast(device, _movie('2')).whenComplete(() => failed = true),
+      throwsA(isA<CastException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final tried = held.length;
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    expect((held.length, failed), (tried, false), reason: 'no connection of its own yet');
+    // Another TV has nothing to wait for
+    clock.reset();
+    await service.cast(ChromecastDevice(id: 'other', name: 'Other', host: '127.0.0.1', port: other!.port), _movie('3'));
+    expect(clock.elapsed, lessThan(const Duration(seconds: 4)));
+    await silent.close();
+    for (final s in held) {
+      s.destroy();
+    }
+    await again;
+    await other.close();
+  });
+
   group('what a stream is, read before the TV is asked to play it', () {
     late HttpServer provider;
+    Future<void>? hold; // the answers wait for it
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
+      hold = null;
       provider = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       provider.listen((req) async {
+        await hold;
         final body = switch (req.uri.path) {
           '/film.ts' => File('test/fixtures/film_h265.ts').readAsBytesSync(),
           '/mpeg2.ts' => File('test/fixtures/film_mpeg2.ts').readAsBytesSync(),
@@ -187,6 +256,52 @@ void main() {
       final got = await load('/live.m3u8', kind: MediaKind.live);
       if (got == null) return;
       expect((got.$1['hlsSegmentFormat'], got.$1['hlsVideoSegmentFormat']), ('fmp4', 'fmp4'));
+    });
+
+    test('closed at the TV while a stream is read: the cast says so, and is not the one on now', () async {
+      final (fake, why) = await FakeCastReceiver.start();
+      if (fake == null) return markTestSkipped(why);
+      addTearDown(fake.close);
+      final read = Completer<void>();
+      hold = read.future;
+      final item = PlayItem(
+        url: 'http://127.0.0.1:${provider.port}/live.m3u8',
+        title: 'News',
+        ref: const MediaRef(kind: MediaKind.live, id: '1', title: 'News'),
+      );
+      final device = ChromecastDevice(id: 'fake', name: 'Fake TV', host: '127.0.0.1', port: fake.port);
+      final casting = expectLater(
+        service.cast(device, item),
+        throwsA(isA<CastException>().having((e) => e.end, 'end', CastEnd.stopped)),
+      );
+      // Connected to its app, and what it plays asked for: only the stream is waited for now
+      await _eventually(() => fake.of('GET_STATUS').length >= 2, 'the connection');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      fake.stopApp();
+      await _eventually(() => fake.hungUp == 1, 'the end');
+      read.complete();
+      await casting;
+      expect(service.current.value, isNull);
+      expect(fake.of('LOAD'), isEmpty);
+    });
+
+    test('a film here and a cast through here do not let go of each other\'s wakelock', () async {
+      final lock = _FakeWakelock(), before = wakelockPlusPlatformInstance;
+      wakelockPlusPlatformInstance = lock;
+      addTearDown(() => wakelockPlusPlatformInstance = before);
+      final got = await load('/live.m3u8', kind: MediaKind.live);
+      if (got == null) return;
+      await _eventually(() => lock.on, 'staying awake');
+      final film = Wakelock()..enable();
+      film.disable(); // paused, or closed
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(lock.on, isTrue, reason: 'the TV still takes the channel through here');
+      film.enable();
+      await service.stop();
+      expect(lock.on, isTrue, reason: 'the film still plays here');
+      film.disable();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(lock.on, isFalse);
     });
   });
 
