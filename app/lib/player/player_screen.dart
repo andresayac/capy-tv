@@ -17,6 +17,7 @@ import '../chromecast/cast_discovery.dart';
 import '../data/airing.dart';
 import '../data/app_url.dart';
 import '../data/catalog.dart';
+import '../data/combined.dart' show CombinedSource;
 import '../data/epg.dart';
 import '../data/image_store.dart';
 import '../data/intro_marks.dart';

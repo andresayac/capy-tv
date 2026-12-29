@@ -668,6 +668,7 @@ class _Setting extends StatelessWidget {
               Focusable(
                 radius: AppRadius.pill,
                 scale: 1.05,
+                selected: c.selected,
                 autofocus: c.autofocus && c.selected,
                 onTap: c.onTap,
                 child: AnimatedContainer(

@@ -231,7 +231,7 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
       // A panel's agent goes with whatever address it is asked about: only its own streams are, the
       // account's in the address before another's on the same server
       if (p.source case final XtreamSource x) {
-        if (x.serves(url) && (panel == null || !panel.isOfAccount(url) && x.isOfAccount(url))) panel = x;
+        if (x.serves(url) && (panel == null || !panel.owns(url) && x.owns(url))) panel = x;
         continue;
       }
       final h = p.source.headersFor(url);

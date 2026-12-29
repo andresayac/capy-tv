@@ -384,7 +384,7 @@ extension _PlayerOverlay on _PlayerScreenState {
                           child: _ProgressBar(
                             position: pos,
                             duration: st.duration,
-                            buffered: st.position + st.buffer,
+                            buffered: st.buffer, // up to where in the film, not how much
                             onDrag: (t) {
                               _update(() => _drag = t);
                               _poke();

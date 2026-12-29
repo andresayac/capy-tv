@@ -8,6 +8,7 @@ import { ComponentChild, ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Library, MediaRef, resumable } from '../data/library';
 import { Intro, introMarks } from '../data/intro_marks';
+import { CombinedSource } from '../data/combined';
 import { EpgEntry, LiveChannel, SourceException } from '../data/source';
 import { XtreamSource } from '../data/xtream';
 import { isLanguage, settings } from '../data/settings';
@@ -543,7 +544,12 @@ class Playback extends Notifier {
 
   /** The account may have ended, or every connection it allows be in use elsewhere. */
   private askAccount(): void {
-    const source = session().source;
+    let source: unknown = session().source;
+    // The one of a combined list's providers the stream comes from
+    if (source instanceof CombinedSource) {
+      const url = this.copies[this.copy].url;
+      source = source.parts.map((p) => p.source).filter((s) => s instanceof XtreamSource && s.owns(url))[0];
+    }
     if (!(source instanceof XtreamSource)) return;
     const at = this.session;
     const tell = (why: FailWhy) => {

@@ -109,6 +109,11 @@ export class XtreamSource implements ContentSource {
     return encodeURIComponent(this.password);
   }
 
+  /** Whether [url] is one of this account's streams: a panel may have several, each its own list. */
+  owns(url: string): boolean {
+    return url.indexOf(`${this.base}/`) === 0 && url.indexOf(`/${this.u}/${this.p}/`) >= 0;
+  }
+
   private url(action?: string, params: Record<string, string> = {}): string {
     let url = `${this.base}/player_api.php?username=${this.u}&password=${this.p}`;
     if (action) url += `&action=${action}`;

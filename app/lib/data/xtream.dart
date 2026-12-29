@@ -126,8 +126,8 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
   /// Whether [url] is one of this panel's streams.
   bool serves(String url) => url.startsWith('$_root/');
 
-  /// Whether [url] carries this account: two may be on one panel.
-  bool isOfAccount(String url) => url.contains('/$_u/$_p/');
+  /// Whether [url] is one of this account's streams: a panel may have several, each its own list.
+  bool owns(String url) => serves(url) && url.contains('/$_u/$_p/');
   String get _u => Uri.encodeComponent(username);
   String get _p => Uri.encodeComponent(password);
 

@@ -11,10 +11,14 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:iptv_player/data/catalog.dart';
+import 'package:iptv_player/data/combined.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/profiles.dart';
 import 'package:iptv_player/data/settings.dart';
+import 'package:iptv_player/data/source.dart';
+import 'package:iptv_player/data/xtream.dart';
 import 'package:iptv_player/device.dart';
 import 'package:iptv_player/l10n/app_localizations.dart';
 import 'package:iptv_player/player/background_recorder.dart';
@@ -22,6 +26,7 @@ import 'package:iptv_player/player/play.dart';
 import 'package:iptv_player/player/player_screen.dart';
 import 'package:iptv_player/player/record_relay.dart';
 import 'package:iptv_player/player/recording_scheduler.dart';
+import 'package:iptv_player/ui/common.dart';
 import 'package:iptv_player/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -78,6 +83,30 @@ Future<void> _wait(WidgetTester t, Duration time) async {
   for (var s = 0; s < time.inSeconds; s++) {
     await t.pump(const Duration(seconds: 1));
   }
+}
+
+class _Engine extends FakeEngine {
+  _Engine(super.player);
+
+  @override
+  Future<void> dispose() => player.stop();
+}
+
+/// A provider that takes three seconds to say it has no such series.
+class _SlowSource implements ContentSource {
+  var asked = 0;
+
+  @override
+  Future<SeriesDetail> seriesDetail(Series s) {
+    asked++;
+    return Future.delayed(const Duration(seconds: 3), () => throw const SourceException(SourceError.timeout));
+  }
+
+  @override
+  String episodeUrl(Episode e) => 'http://x/series/${e.id}.mkv';
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -288,6 +317,118 @@ void main() {
     fake.end();
     await _wait(t, const Duration(seconds: 3));
     expect([for (final m in fake.opened) m.uri], ['http://x/series/e1.mkv', 'http://x/series/e2.mkv']);
+  });
+
+  final film = PlayItem(url: 'http://x/movie/5.mkv', title: 'A Film', ref: MediaRef.movie(_film));
+  List<PlayItem> episodes() => [
+    for (final n in [1, 2])
+      PlayItem(
+        url: 'http://x/series/e$n.mkv',
+        title: 'A Show',
+        ref: MediaRef.episode(_show, Episode(id: 'e$n', season: 1, number: n, title: 'Part $n')),
+      ),
+  ];
+  testWidgets('the bar shows up to where it has loaded', (t) async {
+    final fake = await _play(t, [film]);
+    fake.state = fake.state.copyWith(buffer: const Duration(minutes: 41));
+    fake.moveTo(const Duration(minutes: 40));
+    await t.pump(const Duration(milliseconds: 300));
+    final bar = t.widget(find.byWidgetPredicate((w) => '${w.runtimeType}' == '_ProgressBar'));
+    expect((bar as dynamic).buffered, const Duration(minutes: 41));
+    await _wait(t, const Duration(seconds: 3)); // what it noted of the stream gets saved
+  });
+
+  testWidgets("the player's settings say which choice is in use", (t) async {
+    await _play(t, [film]);
+    await t.tap(find.byIcon(Icons.settings_outlined));
+    await _wait(t, const Duration(seconds: 1));
+    Focusable choice(String label) =>
+        t.widget<Focusable>(find.ancestor(of: find.text(label), matching: find.byType(Focusable)).first);
+    expect(choice('+3 dB').selected, isNot(true));
+    choice('+3 dB').onTap!();
+    await _wait(t, const Duration(seconds: 1));
+    expect(choice('+3 dB').selected, isTrue);
+  });
+
+  testWidgets('a refusal in a combined list is asked of the account the stream is from', (t) async {
+    final logins = <String>[];
+    XtreamSource account(String user, {int inUse = 0}) => XtreamSource(
+      server: 'http://panel.example',
+      username: user,
+      password: 'p',
+      client: MockClient((r) async {
+        logins.add(user);
+        return http.Response(
+          '{"user_info": {"auth": 1, "status": "Active", "max_connections": "1", "active_cons": "$inUse"}}',
+          200,
+        );
+      }),
+    );
+    currentCatalog.value = Catalog(
+      CombinedSource([(name: 'A', source: account('ann')), (name: 'B', source: account('bob', inUse: 1))]),
+    );
+    addTearDown(() => currentCatalog.value = null);
+    await http.runWithClient(() async {
+      await _play(t, [
+        PlayItem(url: 'http://panel.example/movie/bob/p/5.mkv', title: 'A Film', ref: MediaRef.movie(_film)),
+      ], player: FakePlayer(starts: (_) => false));
+      await _wait(t, const Duration(seconds: 2));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50))); // the panel's answer read
+      await t.pump();
+    }, () => MockClient((_) async => http.Response('', 403)));
+    expect(logins, ['bob']);
+    expect(find.textContaining('All the connections'), findsOneWidget);
+  });
+
+  testWidgets('an episode pressed twice in Continue watching opens one player', (t) async {
+    final engines = <FakeEngine>[];
+    PlaybackEngine.fake = () {
+      engines.add(_Engine(FakePlayer()));
+      return engines.last;
+    };
+    addTearDown(() => PlaybackEngine.fake = null);
+    final source = _SlowSource();
+    late BuildContext home;
+    await t.pumpWidget(
+      SettingsScope(
+        settings: _settings,
+        child: MaterialApp(
+          theme: buildTheme(),
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => LibraryScope(library: _library, child: child!),
+          home: Builder(
+            builder: (context) {
+              home = context;
+              return const Scaffold();
+            },
+          ),
+        ),
+      ),
+    );
+    final [one, two] = [for (final e in episodes()) e.ref!];
+    unawaited(playFromLibrary(home, source, one));
+    await t.pump(const Duration(milliseconds: 1500));
+    unawaited(playFromLibrary(home, source, one));
+    await _wait(t, const Duration(seconds: 6));
+    expect(source.asked, 1);
+    expect(engines, hasLength(1));
+    expect(find.byType(PlayerScreen, skipOffstage: false), findsOneWidget);
+
+    // Another title meanwhile (or one sent from another device) takes its place
+    Navigator.of(home).popUntil((r) => r.isFirst);
+    await _wait(t, const Duration(seconds: 1));
+    unawaited(playFromLibrary(home, source, one));
+    await t.pump(const Duration(milliseconds: 1500));
+    unawaited(playFromLibrary(home, source, two));
+    await _wait(t, const Duration(seconds: 6));
+    expect(engines, hasLength(2));
+    expect((engines.last.player as FakePlayer).opened.single.uri, 'http://x/series/e2.mkv');
+    await t.pumpWidget(const SizedBox());
   });
 
   group('a tap on the picture', () {

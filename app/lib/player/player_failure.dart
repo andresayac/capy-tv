@@ -9,6 +9,7 @@ mixin _PlayerFailure on State<PlayerScreen> {
   Player get player;
   PlayItem get _stream; // the copy that did not open
   int get _session; // a new one per item opened: a late answer knows it is stale
+  bool get _started; // it did play, and broke off since
   bool get _failed; // the "unavailable" panel shows
   bool get _timedOut; // it did not start in time, with no error from the player
 
@@ -53,8 +54,16 @@ mixin _PlayerFailure on State<PlayerScreen> {
   }
 
   Future<void> _askAccount() async {
-    final session = _session;
-    if (currentCatalog.value?.source case final XtreamSource x) {
+    final session = _session, url = _stream.url;
+    final account = switch (currentCatalog.value?.source) {
+      final XtreamSource x => x,
+      // The one of its providers the stream comes from
+      final CombinedSource c => [
+        for (final p in c.parts) p.source,
+      ].whereType<XtreamSource>().where((x) => x.owns(url)).firstOrNull,
+      _ => null,
+    };
+    if (account case final x?) {
       _FailCause? cause;
       try {
         final info = await x.login();
@@ -73,8 +82,9 @@ mixin _PlayerFailure on State<PlayerScreen> {
 
   /// What the "unavailable" panel says of why.
   String _failureText(AppLocalizations l) =>
-      // The stream opened but its picture never moved: likely the device's hardware decoder
-      widget.engine.hardware && (player.state.width ?? 0) > 0
+      // The stream opened but its picture never moved: likely the device's hardware decoder. Not
+      // where it did play, and was cut
+      !_started && widget.engine.hardware && (player.state.width ?? 0) > 0
       ? l.decoderHint
       : switch (_failCause) {
           _FailCause.missing => l.failMissing,

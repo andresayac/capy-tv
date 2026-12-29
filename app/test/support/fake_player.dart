@@ -10,7 +10,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 class FakePlayer implements Player {
-  FakePlayer({this.starts = _always, this.blocks = _never, this.length = const Duration(hours: 2)});
+  FakePlayer({
+    this.starts = _always,
+    this.blocks = _never,
+    this.loads = _never,
+    this.errors = 1,
+    this.length = const Duration(hours: 2),
+  });
 
   /// Whether a stream at this address starts; one that does not sends an error.
   final bool Function(String url) starts;
@@ -19,6 +25,12 @@ class FakePlayer implements Player {
   /// comes, and what is asked of it after is never done.
   final bool Function(String url) blocks;
   var _blocked = false;
+
+  /// Whether a stream at this address only loads: it is said to play, and its time never moves.
+  final bool Function(String url) loads;
+
+  /// How many errors one failed open gives: mpv says two of an address it does not find.
+  final int errors;
 
   /// How long what starts is.
   final Duration length;
@@ -84,7 +96,15 @@ class FakePlayer implements Player {
     if (!starts(media.uri)) {
       state = const PlayerState();
       // As mpv does: the error once the open has returned
-      scheduleMicrotask(() => _error.add('Failed to open ${media.uri}'));
+      scheduleMicrotask(() {
+        for (var i = 0; i < errors; i++) {
+          _error.add('Failed to open ${media.uri}');
+        }
+      });
+      return;
+    }
+    if (loads(media.uri)) {
+      state = const PlayerState(playing: true);
       return;
     }
     final from = media.start ?? Duration.zero;
@@ -102,9 +122,20 @@ class FakePlayer implements Player {
     _position.add(position);
   }
 
+  /// An error of what is open.
+  void fail() => _error.add('Connection reset');
+
+  /// How many times it was stopped.
+  var stops = 0;
+
   /// What plays comes to its end.
   void end() {
     moveTo(state.duration);
+    cut();
+  }
+
+  /// The server stops sending where it is, which mpv takes for its end.
+  void cut() {
     state = state.copyWith(playing: false, completed: true);
     _completed.add(true);
   }
@@ -118,6 +149,7 @@ class FakePlayer implements Player {
   @override
   Future<void> stop() async {
     if (_blocked) return Completer<void>().future;
+    stops++;
     state = state.copyWith(playing: false);
   }
 
@@ -128,7 +160,10 @@ class FakePlayer implements Player {
   Future<void> play() async => state = state.copyWith(playing: true);
 
   @override
-  Future<void> playOrPause() async => state = state.copyWith(playing: !state.playing);
+  Future<void> playOrPause() async {
+    state = state.copyWith(playing: !state.playing, completed: false);
+    _playing.add(state.playing);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();

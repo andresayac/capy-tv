@@ -110,7 +110,12 @@ class PlaybackEngine {
   /// boxes, but a device's decoder may choke on an odd stream; the software decoder is the way out).
   bool hardware;
 
+  /// What [start] gives instead, in tests: mpv is not there.
+  @visibleForTesting
+  static PlaybackEngine Function()? fake;
+
   static Future<PlaybackEngine> start(AppSettings? settings) async {
+    if (fake case final make?) return make();
     final hardware = settings?.decoder != 'software';
     final (player, controller) = await _make(settings, hardware: hardware);
     return PlaybackEngine._(settings, player, controller, hardware: hardware);
@@ -228,6 +233,11 @@ Future<void> playFromLibrary(BuildContext context, ContentSource source, MediaRe
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorText(context.l10n, e))));
     return;
   }
+  // The series takes a moment to answer, with nothing on screen: the same title pressed again
+  // meanwhile is the same wish, and another one (or one sent from another device) takes its place
+  final asked = (source, r.key, from);
+  if (asked == _asked) return;
+  _asked = asked;
   var items = [first];
   var index = 0;
   if (r.kind == MediaKind.episode && r.seriesId != null) {
@@ -251,9 +261,14 @@ Future<void> playFromLibrary(BuildContext context, ContentSource source, MediaRe
       // One episode, then
     }
   }
+  if (asked != _asked) return;
+  _asked = null;
   if (from != null) items[index] = items[index].startingAt(from);
   if (context.mounted) await playQueue(context, items, index: index);
 }
+
+/// The title [playFromLibrary] is about to play, while it asks for the rest of its series.
+(ContentSource, String, Duration?)? _asked;
 
 /// Plays [items] starting at [index] in the full-screen player. For live channels the queue is
 /// what channel up/down zaps through; for episodes it drives "next episode".
@@ -280,6 +295,7 @@ Future<void> playQueue(BuildContext context, List<PlayItem> items, {int index = 
     final navigator = Navigator.of(context);
     final shown = replace ? navigator.pushReplacement(route) : navigator.push(route);
     _opening = false;
+    _asked = null; // one asked for meanwhile would open over this
     await shown;
   } finally {
     _opening = false;

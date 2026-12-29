@@ -37,7 +37,8 @@ const XMLTV = `<?xml version="1.0" encoding="UTF-8"?><tv>${programmes.join('')}<
 function api(q) {
   switch (q.get('action')) {
     case null:
-      return auth;
+      // The account "full" has every connection it allows in use elsewhere
+      return q.get('username') === 'full' ? { ...auth, user_info: { ...auth.user_info, active_cons: '2' } } : auth;
     case 'get_live_categories':
       return q.get('username') === 'live' ? [{ category_id: '1', category_name: 'News', parent_id: 0 }] : [];
     case 'get_live_streams':
@@ -45,7 +46,7 @@ function api(q) {
     case 'get_series_categories':
       return [{ category_id: '1', category_name: 'Drama', parent_id: 0 }];
     case 'get_series':
-      return series;
+      return q.get('username') === 'bare' ? [] : series;
     case 'get_series_info':
       return { info: { name: 'Show 1', plot: 'A plot' }, episodes: { 1: episodes }, seasons: [] };
     default:
@@ -1123,6 +1124,52 @@ check('sent while another plays, that one goes and this one takes its place', (a
 check('from the start, as it was there', (await lab()).seeks.length === 0 || (await lab()).seeks.at(-1) === castWhilePlaying.seeks.at(-1), says((await lab()).seeks));
 
 await castContext.close();
+
+// ---- a refusal in a combined list: the account asked is the one the stream is from ----------------
+
+const bothContext = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'capytv-player-')), {
+  channel: 'msedge',
+  headless: true,
+  viewport: { width: 1920, height: 1080 },
+  locale: 'en-US',
+});
+page = bothContext.pages()[0] || (await bothContext.newPage());
+await page.addInitScript(standIn, { duration: DURATION, origin: ORIGIN });
+await page.addInitScript((origin) => {
+  const account = (id, username) => ({ id, name: username, type: 'xtream', url: origin, username, password: 'p', members: [] });
+  const both = { id: 'c1', name: 'Both', type: 'combined', url: '', username: '', password: '', members: ['p1', 'p2'] };
+  localStorage.setItem('playlists', JSON.stringify([account('p1', 'bare'), account('p2', 'full'), both]));
+}, ORIGIN);
+await page.goto(`${ORIGIN}/index.html`);
+const okOn = async (name) => {
+  const find = `Array.from(document.querySelectorAll('.f')).find((e) => e.offsetParent && e.textContent.trim().startsWith(${JSON.stringify(name)}))`;
+  await until(name, () => page.evaluate(`!!${find}`));
+  await page.evaluate(`${find}.focus()`);
+  await page.keyboard.press('Enter');
+};
+await okOn('Both');
+await until('Home', () => page.getByRole('heading', { name: 'Home' }).count().then((n) => n > 0));
+await wait(800);
+for (let i = 0; i < 8; i++) {
+  if (await page.evaluate(() => !!document.activeElement.closest('[data-rail]'))) break;
+  await page.keyboard.press('ArrowLeft');
+  await wait(120);
+}
+await page.keyboard.press('ArrowDown');
+await wait(120);
+await page.keyboard.press('ArrowDown');
+await wait(120);
+await page.keyboard.press('Enter');
+await okOn('Show 1');
+await until('Play', () => page.evaluate(() => /S1 · E1/.test(document.activeElement.textContent)));
+await setLab({ refuse: 'PLAYER_ERROR_CONNECTION_FAILED' });
+await page.keyboard.press('Enter');
+await onPlay('Retry');
+const busy = () => page.evaluate(() => /All the connections the account allows/.test(document.body.innerText));
+await until('the account to answer', busy, 5000).catch(() => {});
+check('refused in a combined list, the panel says the connections of the account it is from are all in use', await busy(), await page.evaluate(() => document.body.innerText.slice(-400)));
+
+await bothContext.close();
 server.close();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);
