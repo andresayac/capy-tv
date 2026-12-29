@@ -103,18 +103,25 @@ abstract final class AppUpdate {
   static Future<void> check(SyncClient client, {bool now = false}) async {
     final last = _checked;
     if (!now && last != null && DateTime.now().difference(last) < const Duration(hours: 6)) return;
-    _checked = DateTime.now();
+    final mine = _checked = DateTime.now();
     try {
       final own = await installed();
       if (own == null) return;
       final release = AppRelease.pick(await client.release(), installed: own.build, abi: _abi);
+      if (!identical(_checked, mine)) return; // signed out or another server meanwhile (see reset)
       available.value = release;
       if (release == null) await _folder(clear: true); // what an update left there, installed by now
     } on Object catch (e) {
       // Offline, or an answer of another shape: no update this time
-      _checked = null;
+      if (identical(_checked, mine)) _checked = null;
       debugPrint('update: $e');
     }
+  }
+
+  /// Forgets what the server said, as it is another one's turn, or none's: the next is asked at once.
+  static void reset() {
+    available.value = null;
+    _checked = null;
   }
 
   /// Whether to offer [available] on screen now: once a day at most; Settings has it all along.

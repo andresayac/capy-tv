@@ -1,6 +1,7 @@
 // Account sync: the keys and encryption, how libraries from two devices merge, and the whole
 // thing against the real sync server (built from ../server when Go is installed).
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -472,6 +473,36 @@ void main() {
       await eventually(() async => castRequest.value != null);
       castRequest.value = null;
       await sync.signOut();
+      other.close();
+    });
+
+    test('without secure storage no account is made; one made and not kept gives its recovery key', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final sync = SyncService.instance;
+      Future<RecoveryKey> create() =>
+          sync.createAccount(server: url, email: 'nowhere@example.com', password: 'correct horse');
+      FlutterSecureStorage.setMockInitialValues(_Refusing((_) => true));
+      await expectLater(
+        create(),
+        throwsA(
+          isA<SyncException>()
+              .having((e) => e.problem, 'problem', SyncProblem.storage)
+              .having((e) => e is AccountNotKept, 'account made', isFalse),
+        ),
+      );
+      FlutterSecureStorage.setMockInitialValues(_Refusing((key) => key == 'sync.account'));
+      final RecoveryKey key;
+      try {
+        await create(); // it does not say it exists: the first try made none
+        fail('it was not kept');
+      } on AccountNotKept catch (e) {
+        key = e.recoveryKey;
+      }
+      expect(sync.status, SyncStatus.off);
+      final recovery = await SignInKeys.recovery(key);
+      final other = SyncClient(url);
+      await other.signIn('nowhere@example.com', recovery.authKey, 'Other', recovery: true);
+      expect([for (final d in await other.devices()) d.name], ['Other'], reason: 'no session left behind');
       other.close();
     });
 
@@ -950,4 +981,23 @@ class _OtherDevice {
   }
 
   void close() => client.close();
+}
+
+/// Secure storage that will not keep the entries [refused].
+class _Refusing extends MapBase<String, String> {
+  _Refusing(this.refused);
+
+  final bool Function(String key) refused;
+  final _kept = <String, String>{};
+
+  @override
+  void operator []=(String key, String value) => refused(key) ? throw StateError('no keyring') : _kept[key] = value;
+  @override
+  String? operator [](Object? key) => _kept[key];
+  @override
+  Iterable<String> get keys => _kept.keys;
+  @override
+  String? remove(Object? key) => _kept.remove(key);
+  @override
+  void clear() => _kept.clear();
 }

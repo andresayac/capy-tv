@@ -2072,6 +2072,12 @@ abstract class AppLocalizations {
   /// **'This server takes no more accounts: ask whoever runs it'**
   String get syncErrorFull;
 
+  /// No description provided for @syncErrorStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'This device has no secure storage to keep the account in'**
+  String get syncErrorStorage;
+
   /// No description provided for @syncThisDevice.
   ///
   /// In en, this message translates to:

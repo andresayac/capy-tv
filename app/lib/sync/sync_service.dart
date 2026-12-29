@@ -58,6 +58,7 @@ class SyncService extends ChangeNotifier {
 
   static const _accountKey = 'sync.account';
   static const _stateKey = 'sync.state';
+  static const _probeKey = 'sync.probe';
   static const _secrets = appSecrets;
 
   SyncStatus _status = SyncStatus.off;
@@ -137,7 +138,8 @@ class SyncService extends ChangeNotifier {
   }
 
   /// Creates the account [email] on [server] and signs in. Returns the account's recovery key,
-  /// for the user to keep: the only way in if the password is forgotten.
+  /// for the user to keep: the only way in if the password is forgotten. Throws [AccountNotKept],
+  /// with that key, when the account was made but this device could not keep it.
   Future<RecoveryKey> createAccount({
     required Uri server,
     required String email,
@@ -148,7 +150,8 @@ class SyncService extends ChangeNotifier {
     final secret = await _password(mail, password);
     final keys = SyncKeys.random(), recoveryKey = RecoveryKey.random();
     final recovery = await SignInKeys.recovery(recoveryKey);
-    await _session(server, mail, (client) async {
+    var made = false;
+    Future<(Revision, SyncKeys)> signUp(SyncClient client) async {
       final at = await client.signUp(
         mail,
         secret.authKey,
@@ -158,8 +161,16 @@ class SyncService extends ChangeNotifier {
         recoveryKeys: await keys.wrap(recovery.wrapKey),
         invite: invite.trim(),
       );
+      made = true;
       return (at, keys);
-    });
+    }
+
+    try {
+      await _session(server, mail, signUp);
+    } on SyncException catch (e) {
+      if (made && e.problem == SyncProblem.storage) throw AccountNotKept(recoveryKey);
+      rethrow;
+    }
     return recoveryKey;
   }
 
@@ -220,6 +231,14 @@ class SyncService extends ChangeNotifier {
 
   /// Runs [open] with a new client to sign in to [server] as [mail], and switches to that account.
   Future<void> _session(Uri server, String mail, Future<(Revision, SyncKeys)> Function(SyncClient) open) async {
+    // Before the server is asked for anything: an account made and then not kept here would be
+    // left behind there
+    try {
+      await _secrets.write(key: _probeKey, value: '1');
+      await _secrets.delete(key: _probeKey);
+    } on Object {
+      throw const SyncException(SyncProblem.storage);
+    }
     final client = SyncClient(server);
     final (Revision, SyncKeys) opened;
     try {
@@ -232,7 +251,10 @@ class SyncService extends ChangeNotifier {
     }
     final (at, keys) = opened;
     // Signing in again after the session ended keeps what this device knows of the account
-    if (server != _server || mail != _email) _state = _SyncState();
+    if (server != _server || mail != _email) {
+      _state = _SyncState();
+      AppUpdate.reset(); // what the other server had
+    }
     _check(at);
     _stop();
     _me = null; // a new session is a new device to the account: requests go to its id
@@ -247,7 +269,9 @@ class SyncService extends ChangeNotifier {
       // Signed in only until the app closes would be worse than saying so
       _server = _email = _keys = _client = null;
       _setStatus(SyncStatus.off);
-      throw const SyncException(SyncProblem.server);
+      await client.signOut().then((_) {}, onError: (Object _) {}); // no session left behind
+      client.close();
+      throw const SyncException(SyncProblem.storage);
     }
     await _saveState();
     await _begin();
@@ -339,7 +363,7 @@ class SyncService extends ChangeNotifier {
   Future<void> _forget() async {
     _stop();
     aiModel.value = null;
-    AppUpdate.available.value = null;
+    AppUpdate.reset();
     _server = _email = _keys = _client = _lastSync = _me = null;
     _state = _SyncState();
     await _secrets.delete(key: _accountKey);
@@ -819,6 +843,14 @@ class SyncService extends ChangeNotifier {
     _status = s;
     notifyListeners();
   }
+}
+
+/// The account was made, but this device could not keep it: signed out again. Its recovery key is
+/// for the user all the same, as nothing else will show it.
+class AccountNotKept extends SyncException {
+  const AccountNotKept(this.recoveryKey) : super(SyncProblem.storage);
+
+  final RecoveryKey recoveryKey;
 }
 
 /// Version of the items' contents; items of other versions are left alone.

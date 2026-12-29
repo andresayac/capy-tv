@@ -1,4 +1,5 @@
 // Updates from the sync server: which release a device takes, and its download.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:iptv_player/sync/app_update.dart';
 import 'package:iptv_player/sync/sync_client.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 Map<String, dynamic> _file(String name) => {'name': name, 'size': 10, 'sha256': 'ab'};
 
@@ -89,6 +91,47 @@ void main() {
     expect(await with_(404, {'error': 'no_app'}).release(), isNull);
     expect(() => with_(401, {'error': 'auth'}).release(), throwsA(isA<SyncException>()));
   });
+
+  test('another server is asked at once, and one left behind says nothing any more', () async {
+    PackageInfo.setMockInitialValues(
+      appName: 'Capy TV',
+      packageName: 'capy',
+      version: '0.1.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+    addTearDown(AppUpdate.reset);
+    SyncClient having(int build, {Future<void>? after}) => SyncClient(
+      server,
+      token: 't',
+      client: MockClient((_) async {
+        await after;
+        final file = _file('CapyTV-Setup.exe');
+        return http.Response(
+          jsonEncode({
+            'version': '1',
+            'build': build,
+            'files': {'windows-x64': file, 'windows-arm64': file},
+          }),
+          200,
+        );
+      }),
+    );
+    await AppUpdate.check(having(2));
+    expect(AppUpdate.available.value?.build, 2);
+    await AppUpdate.check(having(3));
+    expect(AppUpdate.available.value?.build, 2, reason: 'asked a moment ago');
+    AppUpdate.reset(); // as signing out does
+    expect(AppUpdate.available.value, isNull);
+
+    final slow = Completer<void>();
+    final late = AppUpdate.check(having(4, after: slow.future));
+    AppUpdate.reset();
+    await AppUpdate.check(having(5));
+    slow.complete();
+    await late;
+    expect(AppUpdate.available.value?.build, 5);
+  }, skip: Platform.isWindows ? false : 'this app updates itself on Windows and Android only');
 
   group('the download', () {
     const apk = 'the whole APK file';

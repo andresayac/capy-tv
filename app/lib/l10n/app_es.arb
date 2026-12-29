@@ -329,6 +329,7 @@
   "syncErrorInvite": "Este servidor solo crea cuentas con su código de invitación",
   "syncErrorQuota": "La cuenta está llena: pide más espacio a quien administra el servidor",
   "syncErrorFull": "Este servidor no admite más cuentas: pregúntale a quien lo administra",
+  "syncErrorStorage": "Este dispositivo no tiene almacén seguro donde guardar la cuenta",
   "syncThisDevice": "Este dispositivo",
   "syncSignOutDevice": "Cerrar sesión",
   "syncSignOutDeviceConfirm": "¿Cerrar la sesión de {name}? Conserva lo que tiene, pero no recibe nada nuevo hasta que vuelva a iniciar sesión.",

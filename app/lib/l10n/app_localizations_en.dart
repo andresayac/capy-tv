@@ -1160,6 +1160,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncErrorFull => 'This server takes no more accounts: ask whoever runs it';
 
   @override
+  String get syncErrorStorage => 'This device has no secure storage to keep the account in';
+
+  @override
   String get syncThisDevice => 'This device';
 
   @override

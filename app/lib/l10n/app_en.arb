@@ -725,6 +725,7 @@
   "syncErrorInvite": "This server only creates accounts with its invitation code",
   "syncErrorQuota": "The account is full: ask whoever runs the server for more space",
   "syncErrorFull": "This server takes no more accounts: ask whoever runs it",
+  "syncErrorStorage": "This device has no secure storage to keep the account in",
   "syncThisDevice": "This device",
   "syncSignOutDevice": "Sign out",
   "syncSignOutDeviceConfirm": "Sign {name} out? It keeps what it has, but gets nothing new until it signs in again.",

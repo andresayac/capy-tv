@@ -16,6 +16,7 @@ enum SyncProblem {
   full, // this server has all the accounts it takes (MAX_ACCOUNTS)
   quota, // the account is full
   network,
+  storage, // this device has no secure storage to keep the account in
   notFound, // the server does not have what was asked, such as a model for recommendations
   server,
 }
@@ -72,15 +73,23 @@ class SyncClient {
   /// Whether [host] is on this network, Tailscale's addresses included.
   static bool isLocal(String host) {
     if (host == 'localhost' || host.endsWith('.local') || host.endsWith('.ts.net')) return true;
-    final ip = InternetAddress.tryParse(host);
-    if (ip == null) return false;
-    if (ip.isLoopback || ip.isLinkLocal) return true;
-    final b = ip.rawAddress;
-    return ip.type == InternetAddressType.IPv4 &&
-        (b[0] == 10 ||
-            (b[0] == 172 && b[1] >= 16 && b[1] < 32) ||
-            (b[0] == 192 && b[1] == 168) ||
-            (b[0] == 100 && b[1] >= 64 && b[1] < 128));
+    // Not with dart:io's InternetAddress, which throws in a browser
+    try {
+      if (host.contains(':')) {
+        final b = Uri.parseIPv6Address(host.split('%').first); // without its zone (fe80::1%eth0)
+        final loopback = b.last == 1 && b.take(15).every((x) => x == 0);
+        return loopback || (b[0] == 0xfe && b[1] & 0xc0 == 0x80);
+      }
+      final b = Uri.parseIPv4Address(host);
+      return b[0] == 127 ||
+          (b[0] == 169 && b[1] == 254) ||
+          b[0] == 10 ||
+          (b[0] == 172 && b[1] >= 16 && b[1] < 32) ||
+          (b[0] == 192 && b[1] == 168) ||
+          (b[0] == 100 && b[1] >= 64 && b[1] < 128);
+    } on FormatException {
+      return false; // a name
+    }
   }
 
   /// Creates an account and signs in. [passwordKeys] are the account's keys wrapped with the

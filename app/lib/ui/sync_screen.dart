@@ -94,21 +94,29 @@ class _SyncScreenState extends State<SyncScreen> {
       _mode = _Mode.signIn;
       _devices = _sync.devices();
     } on SyncException catch (e) {
-      if (!mounted) return;
-      final l = context.l10n;
-      final wrongKey = _mode == _Mode.recover && e.problem == SyncProblem.credentials;
-      setState(() {
-        _error = wrongKey ? l.syncErrorRecovery : _problem(l, e.problem);
-        _unreachable = e.problem == SyncProblem.network;
-      });
+      if (e is AccountNotKept) made = e.recoveryKey;
+      if (mounted) _failed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
     if (made != null) await showRecoveryKey(mounted ? context : navigator.context, made);
   }
 
+  void _failed(SyncException e) {
+    final l = context.l10n;
+    final wrongKey = _mode == _Mode.recover && e.problem == SyncProblem.credentials;
+    setState(() {
+      _error = wrongKey ? l.syncErrorRecovery : _problem(l, e.problem);
+      _unreachable = e.problem == SyncProblem.network;
+    });
+  }
+
   Future<void> _act(Future<void> Function() action, {String? done}) async {
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+      _unreachable = false;
+    });
     try {
       await action();
       if (done != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(done)));
@@ -203,6 +211,7 @@ class _SyncScreenState extends State<SyncScreen> {
     SyncProblem.invite => l.syncErrorInvite,
     SyncProblem.full => l.syncErrorFull,
     SyncProblem.quota => l.syncErrorQuota,
+    SyncProblem.storage => l.syncErrorStorage,
     SyncProblem.server || SyncProblem.stale || SyncProblem.notFound => l.syncErrorFailed,
   };
 
@@ -663,7 +672,8 @@ class _PasswordsDialogState<T> extends State<PasswordsDialog<T>> {
 
 /// Shows an account's recovery key for the user to write down. It is the only time it is shown.
 /// Neither Back nor an OK too many closes it: on a TV, "I wrote it down" answers only after a few
-/// seconds, as the focus is on it from the start.
+/// seconds, as the focus is on it from the start. It is dimmed until then, not disabled: a disabled
+/// button would not take the focus, nor get it once enabled.
 Future<void> showRecoveryKey(BuildContext context, RecoveryKey key) => showDialog<void>(
   context: context,
   barrierDismissible: false,
@@ -741,7 +751,8 @@ class _RecoveryKeyDialogState extends State<_RecoveryKeyDialog> {
             ),
           TextButton(
             autofocus: true,
-            onPressed: _ready ? () => Navigator.pop(context) : null,
+            style: _ready ? null : TextButton.styleFrom(foregroundColor: AppColors.muted),
+            onPressed: unlessBusy(!_ready, () => Navigator.pop(context)),
             child: Text(l.syncRecoverySaved),
           ),
         ],

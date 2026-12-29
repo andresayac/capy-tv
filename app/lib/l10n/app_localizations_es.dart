@@ -1195,6 +1195,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get syncErrorFull => 'Este servidor no admite más cuentas: pregúntale a quien lo administra';
 
   @override
+  String get syncErrorStorage => 'Este dispositivo no tiene almacén seguro donde guardar la cuenta';
+
+  @override
   String get syncThisDevice => 'Este dispositivo';
 
   @override
