@@ -162,6 +162,9 @@ class CastSession {
   /// How close to its end a movie that went unseen counts as finished.
   static const _nearEnd = Duration(seconds: 5);
 
+  /// How long after the last of several steps ([seekBy]) the receiver is asked to go there.
+  static const _seekWait = Duration(milliseconds: 300);
+
   final String _host;
   final int _port;
   final CastTimings _timings;
@@ -199,6 +202,12 @@ class CastSession {
   final _since = Stopwatch();
   Duration? _duration;
 
+  // Asked for and not answered yet: what the status says meanwhile, and what the next step adds to
+  Duration? _seekTo;
+  double? _levelTo;
+  var _seeks = 0, _levels = 0; // count them: an answer to an earlier one leaves the latest standing
+  Timer? _seekSoon;
+
   /// Connects (TLS, 10 s also for the handshake), CONNECT + heartbeat, launches or joins the Default
   /// Media Receiver CC1AD845. Throws CastException(connectFailed | launchFailed).
   static Future<CastSession> connect(String host, {int port = 8009, CastTimings timings = const CastTimings()}) async {
@@ -231,13 +240,59 @@ class CastSession {
 
   Future<void> pause() => _control({'type': 'PAUSE'});
 
-  Future<void> seek(Duration to) => _control({'type': 'SEEK', 'currentTime': to.inMilliseconds / 1000});
+  Future<void> seek(Duration to) async {
+    if (!_aim(to)) return;
+    final mine = _seeks;
+    await _control({'type': 'SEEK', 'currentTime': to.inMilliseconds / 1000});
+    if (mine != _seeks) return;
+    _forgetSeek();
+    _publish();
+  }
+
+  /// Moves [by] from where it is, or from where the steps before this one lead: several in a row add
+  /// up, and the receiver is asked once, for the last.
+  void seekBy(Duration by) {
+    var to = (_seekTo ?? _position) + by;
+    if (_duration case final length? when to > length) to = length;
+    if (to < Duration.zero) to = Duration.zero;
+    if (_aim(to)) _seekSoon = Timer(_seekWait, () => unawaited(seek(to)));
+  }
+
+  /// The status says [to] from now on, until the receiver answers; false with nothing to seek in.
+  bool _aim(Duration to) {
+    if (_link == null || _mediaSessionId == null || _stopping) return false;
+    _seekSoon?.cancel();
+    _seeks++;
+    _seekTo = to;
+    _publish();
+    return true;
+  }
+
+  void _forgetSeek() {
+    _seekSoon?.cancel();
+    _seeks++;
+    _seekTo = null;
+  }
 
   /// The receiver's volume, 0 to 1.
-  Future<void> setVolume(double level) => _receiverControl({
-    'type': 'SET_VOLUME',
-    'volume': {'level': level.clamp(0.0, 1.0)},
-  });
+  Future<void> setVolume(double level) async {
+    if (_link == null) return;
+    final mine = ++_levels;
+    _levelTo = level.clamp(0.0, 1.0);
+    _publish();
+    await _receiverControl({
+      'type': 'SET_VOLUME',
+      'volume': {'level': _levelTo},
+    });
+    if (mine != _levels) return;
+    _levelTo = null;
+    if (!_over) _publish();
+  }
+
+  /// The volume up or down [by], added to what was asked for just before; nothing when not known.
+  Future<void> volumeBy(double by) async {
+    if (_levelTo ?? _volume case final level?) await setVolume(level + by);
+  }
 
   Future<void> setMuted(bool muted) => _receiverControl({
     'type': 'SET_VOLUME',
@@ -394,6 +449,7 @@ class CastSession {
     final back = _back ??= Completer<bool>(); // the same one when it dropped again on the way back
     _base = _position;
     _since.reset();
+    _forgetSeek();
     final resume = _phase;
     _phase = CastPhase.reconnecting;
     if (_attempt != null) _mediaSessionId = null; // that LOAD goes again once back: what it made is not ours
@@ -480,6 +536,7 @@ class CastSession {
     _mediaSessionId = null; // statuses of the one before are not ours any more
     _steady?.cancel();
     _steady = null;
+    _forgetSeek();
     _duration = null;
     _base = media.live ? Duration.zero : media.startAt ?? Duration.zero;
     _since.reset();
@@ -681,6 +738,10 @@ class CastSession {
     final t = s['currentTime'], r = s['playbackRate'];
     // Not an IDLE's: a receiver that lost the stream may say 0, which saved would lose where one was
     _base = s['playerState'] != 'IDLE' && t is num ? Duration(milliseconds: (t * 1000).round()) : _position;
+    // There already: one that answers with no request id is not waited for
+    if (_seekTo case final to? when _seekSoon?.isActive != true && (_base - to).abs() < const Duration(seconds: 5)) {
+      _forgetSeek();
+    }
     _rate = r is num ? r.toDouble() : 1;
     _since
       ..reset()
@@ -787,6 +848,7 @@ class CastSession {
     if (_over || (_stopping && keep)) return;
     final why = _stopping ? CastEnd.stopped : end;
     final earlier = !keep && _phase == CastPhase.ended ? _end : null;
+    _forgetSeek();
     _base = _position;
     _since.reset();
     _phase = CastPhase.ended;
@@ -829,9 +891,9 @@ class CastSession {
 
   void _publish() => _status.value = CastStatus(
     phase: _phase,
-    position: _position,
+    position: _seekTo ?? _position,
     duration: _duration,
-    volume: _volume,
+    volume: _levelTo ?? _volume,
     muted: _muted,
     end: _end,
     candidate: _candidate,

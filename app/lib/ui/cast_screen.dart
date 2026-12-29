@@ -7,6 +7,7 @@ import '../chromecast/cast_discovery.dart';
 import '../chromecast/cast_plan.dart';
 import '../chromecast/cast_session.dart';
 import '../chromecast/chromecast_service.dart';
+import '../data/library.dart';
 import '../device.dart';
 import '../l10n/app_localizations.dart';
 import '../player/play.dart';
@@ -80,46 +81,35 @@ class _CastScreenState extends State<CastScreen> {
 
   bool get _live => _item?.isLive ?? false;
 
+  /// Cast from another profile or playlist than the one open now: only the TV's controls are here.
+  /// What it plays is not this profile's to see, a kids one's least of all, nor to play.
+  bool get _foreign => _cast?.isOfOpenLibrary == false;
+
   Future<void> _togglePlay() async {
     final session = _cast?.session;
     if (session == null) return;
     session.status.value.phase == CastPhase.playing ? await session.pause() : await session.play();
   }
 
-  Future<void> _seekBy(Duration d) async {
-    final session = _cast?.session;
-    if (session == null || _live) return;
-    final st = session.status.value;
-    var to = st.position + d;
-    if (to < Duration.zero) to = Duration.zero;
-    if (st.duration case final length? when to > length) to = length;
-    await session.seek(to);
+  void _seekBy(Duration d) {
+    if (!_live) _cast?.session.seekBy(d);
   }
 
-  Future<void> _volume(double by) async {
-    final session = _cast?.session;
-    final level = session?.status.value.volume;
-    if (session == null || level == null) return;
-    await session.setVolume((level + by).clamp(0, 1));
-  }
+  Future<void> _volume(double by) async => _cast?.session.volumeBy(by);
 
   /// Back to this device, from where the TV was.
   Future<void> _playHere() async {
     final item = _item;
-    if (item == null) return;
-    final at = _cast?.status.value.position ?? widget.from ?? Duration.zero;
+    if (item == null || _foreign) return;
+    final (items, index) = playHereFrom(
+      widget.queue.isEmpty ? [item] : widget.queue,
+      widget.queue.isEmpty ? 0 : widget.index,
+      _cast?.status.value,
+      from: widget.from,
+    );
     await ChromecastService.instance.stop();
     if (!mounted) return;
-    final queue = widget.queue.isEmpty ? [item] : widget.queue;
-    final index = widget.queue.isEmpty ? 0 : widget.index;
-    unawaited(
-      playQueue(
-        context,
-        [for (final (i, q) in queue.indexed) i == index && !item.isLive ? q.startingAt(at) : q],
-        index: index,
-        replace: true,
-      ),
-    );
+    unawaited(playQueue(context, items, index: index, replace: true));
   }
 
   Future<void> _stopCasting() async {
@@ -130,10 +120,12 @@ class _CastScreenState extends State<CastScreen> {
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent) return KeyEventResult.ignored;
     final key = e.logicalKey;
-    if (key == LogicalKeyboardKey.mediaPlayPause ||
-        key == LogicalKeyboardKey.mediaPlay ||
-        key == LogicalKeyboardKey.mediaPause) {
+    if (key == LogicalKeyboardKey.mediaPlayPause) {
       _togglePlay();
+    } else if (key == LogicalKeyboardKey.mediaPlay) {
+      _cast?.session.play();
+    } else if (key == LogicalKeyboardKey.mediaPause) {
+      _cast?.session.pause();
     } else if (key == LogicalKeyboardKey.mediaFastForward) {
       _seekBy(const Duration(seconds: 10));
     } else if (key == LogicalKeyboardKey.mediaRewind) {
@@ -189,7 +181,7 @@ class _CastScreenState extends State<CastScreen> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final cast = _cast;
-    final item = _item;
+    final item = _foreign ? null : _item;
     final name = _device?.name ?? '';
     return ValueListenableBuilder<CastStatus?>(
       valueListenable: cast?.status ?? ValueNotifier<CastStatus?>(null),
@@ -257,13 +249,14 @@ class _CastScreenState extends State<CastScreen> {
                                   ],
                                 ),
                                 const SizedBox(height: 10),
-                                Text(
-                                  item?.title ?? '',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.headlineSmall
-                                      ?.copyWith(fontWeight: FontWeight.w800),
-                                ),
+                                if (!_foreign)
+                                  Text(
+                                    item?.title ?? '',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.headlineSmall
+                                        ?.copyWith(fontWeight: FontWeight.w800),
+                                  ),
                                 if (item?.subtitle case final sub?) ...[
                                   const SizedBox(height: 4),
                                   Text(sub, style: const TextStyle(color: AppColors.muted)),
@@ -382,6 +375,25 @@ class _CastScreenState extends State<CastScreen> {
       },
     );
   }
+}
+
+/// What "Play here" plays of [queue], cast at [index] with the TV at [st] ([from] when it said
+/// nothing yet), and from which one: on from where the TV was. A title it was through with starts
+/// over, or, an episode, makes way for the next one.
+@visibleForTesting
+(List<PlayItem>, int) playHereFrom(List<PlayItem> queue, int index, CastStatus? st, {Duration? from}) {
+  if (queue[index].isLive) return (queue, index);
+  var at = st?.position ?? from ?? Duration.zero;
+  // Ended near its end counts as seen, as in the library (HistoryEntry.resumable)
+  final length = st?.duration ?? Duration.zero;
+  final through =
+      st?.end == CastEnd.finished ||
+      st?.phase == CastPhase.ended && length > Duration.zero && at.inMilliseconds >= length.inMilliseconds * 0.95;
+  if (through) {
+    if (queue[index].ref?.kind == MediaKind.episode && index + 1 < queue.length) return (queue, index + 1);
+    at = Duration.zero; // zero, not none: where it was left here would do then
+  }
+  return ([for (final (i, q) in queue.indexed) i == index ? q.startingAt(at) : q], index);
 }
 
 /// A round control of the cast's remote, focusable by a TV remote.

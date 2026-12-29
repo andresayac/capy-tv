@@ -449,13 +449,56 @@ void main() {
       final s = await _connect(fake, timings: timings);
       await s.load([_movie]);
       final at = (await _phase(s, CastPhase.playing)).position;
+      final clock = Stopwatch()..start();
+      // Its updates counted, not awaited for a set time: a busy machine skips some of the ticks
       var updates = 0;
-      s.status.addListener(() => updates++);
-      await Future<void>.delayed(const Duration(milliseconds: 1300));
-      final moved = s.status.value.position - at;
+      var moved = Duration.zero, passed = Duration.zero;
+      s.status.addListener(() {
+        updates++;
+        moved = s.status.value.position - at;
+        passed = clock.elapsed;
+      });
+      await _eventually(() => updates >= 3);
       expect(moved, greaterThanOrEqualTo(const Duration(milliseconds: 800)));
-      expect(moved, lessThan(const Duration(milliseconds: 2500)));
-      expect(updates, greaterThanOrEqualTo(2));
+      expect((moved - passed).abs(), lessThan(const Duration(milliseconds: 500)));
+    });
+
+    _test('steps pressed before the TV answers add up, and it is asked once', (fake) async {
+      final s = await _connect(fake);
+      await s.load([_movie]); // from 100 s
+      await _phase(s, CastPhase.playing);
+      for (var i = 0; i < 5; i++) {
+        s.seekBy(const Duration(seconds: 10));
+      }
+      expect(s.status.value.position.inSeconds, inInclusiveRange(150, 152), reason: 'said at once');
+      await _eventually(() => fake.of('SEEK').isNotEmpty);
+      expect(fake.of('SEEK').single.body['currentTime'], closeTo(151, 1.1));
+      await _until(s, (st) => st.position > const Duration(seconds: 150));
+      await _eventually(() => s.status.value.position.inSeconds >= 152, why: () => 'stays at ${s.status.value}');
+      expect(fake.of('SEEK'), hasLength(1));
+
+      s.seekBy(const Duration(hours: -1));
+      expect(s.status.value.position, Duration.zero);
+    });
+
+    _test('volume steps pressed before the TV answers add up', (fake) async {
+      final s = await _connect(fake);
+      await s.load([_movie]);
+      await _phase(s, CastPhase.playing);
+      await Future.wait([for (var i = 0; i < 5; i++) s.volumeBy(-0.05)]);
+      expect(fake.level, closeTo(0.75, 0.001));
+      await _eventually(() => s.status.value.volume == fake.level);
+    });
+
+    _test('a step asked for as the link drops is not said for good', (fake) async {
+      final s = await _connect(fake);
+      await s.load([_movie]);
+      await _phase(s, CastPhase.playing);
+      s.seekBy(const Duration(minutes: 10));
+      fake.drop();
+      await _phase(s, CastPhase.reconnecting);
+      final back = await _phase(s, CastPhase.playing);
+      expect(back.position, lessThan(const Duration(seconds: 160)));
     });
 
     _test('an IDLE saying 0 does not lose where it was, and the end of a film is the whole of it', (fake) async {
