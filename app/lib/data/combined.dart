@@ -53,6 +53,12 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
 
   static String wrap(int part, String id) => '$part$_sep$id';
 
+  /// Which provider an id is from, to tell two apart; "" for one of a playlist that is not combined.
+  static String partIn(String id) {
+    final i = id.indexOf(_sep);
+    return i < 0 ? '' : id.substring(0, i);
+  }
+
   /// The provider an id is from, and the id there.
   (ContentSource, String) _unwrap(String id) {
     final i = id.indexOf(_sep);

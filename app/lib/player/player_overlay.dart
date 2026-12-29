@@ -426,7 +426,7 @@ extension _PlayerOverlay on _PlayerScreenState {
                             if (mounted) _update(() {});
                           },
                         ),
-                      if (widget.items.length > 1)
+                      if (_items.length > 1)
                         _RoundButton(
                           icon: Icons.playlist_play_rounded,
                           tooltip: _item.isLive ? l.playerChannels : l.playerEpisodes,

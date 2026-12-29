@@ -2635,6 +2635,11 @@ class AppLocalizationsEs extends AppLocalizations {
   String get previousChannel => 'Canal anterior';
 
   @override
+  String noChannelNumber(int number) {
+    return 'No hay canal $number';
+  }
+
+  @override
   String get subtitleOutline => 'Contorno de los subtítulos';
 
   @override

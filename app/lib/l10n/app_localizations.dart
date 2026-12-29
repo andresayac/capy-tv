@@ -4532,6 +4532,12 @@ abstract class AppLocalizations {
   /// **'Previous channel'**
   String get previousChannel;
 
+  /// No description provided for @noChannelNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'No channel {number}'**
+  String noChannelNumber(int number);
+
   /// No description provided for @subtitleOutline.
   ///
   /// In en, this message translates to:

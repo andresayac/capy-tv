@@ -95,6 +95,27 @@ class _Engine extends FakeEngine {
   Future<void> dispose() => player.stop();
 }
 
+/// A provider with these channels.
+class _Channels implements ContentSource {
+  _Channels(this.all);
+
+  final List<LiveChannel> all;
+
+  @override
+  Future<List<LiveChannel>> liveChannels([String? categoryId]) async => all;
+  @override
+  Future<List<Movie>> movies([String? categoryId]) async => const [];
+  @override
+  Future<List<Series>> series([String? categoryId]) async => const [];
+  @override
+  String liveUrl(LiveChannel c) => 'http://x/live/${c.id}.ts';
+  @override
+  Map<String, String> headersFor(String url) => const {'User-Agent': 'tv'};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// A provider that takes three seconds to say it has no such series.
 class _SlowSource implements ContentSource {
   var asked = 0;
@@ -125,6 +146,111 @@ void main() {
   });
 
   tearDown(() => isTv = false);
+
+  group('a channel by its number', () {
+    // Two providers in one list, each numbering its own: news on the first two, sport on the rest
+    const all = [
+      LiveChannel(id: '0~1', name: 'News 1', number: 1, categoryId: '0~n'),
+      LiveChannel(id: '0~2', name: 'News 2', number: 2, categoryId: '0~n'),
+      LiveChannel(id: '0~3', name: 'Sport 12', number: 12, categoryId: '0~s'),
+      LiveChannel(id: '0~4', name: 'Sport 13', number: 13, categoryId: '0~s'),
+      LiveChannel(id: '1~1', name: 'Other 1', number: 1, categoryId: '1~n'),
+      LiveChannel(id: '1~2', name: 'Other 12', number: 12, categoryId: '1~n'),
+    ];
+    PlayItem item(LiveChannel c) => PlayItem(url: 'http://x/live/${c.id}.ts', title: c.name, ref: MediaRef.channel(c));
+
+    Future<FakePlayer> news(WidgetTester t) async {
+      final catalog = Catalog(_Channels(all));
+      await catalog.load();
+      currentCatalog.value = catalog;
+      addTearDown(() => currentCatalog.value = null);
+      return _play(t, [item(all[0]), item(all[1])]);
+    }
+
+    Future<void> type(WidgetTester t, List<LogicalKeyboardKey> keys) async {
+      for (final k in keys) {
+        await t.sendKeyEvent(k);
+        await t.pump(const Duration(milliseconds: 200));
+      }
+    }
+
+    test('is the one being zapped through, or else of the same provider', () {
+      final queue = [item(all[0]), item(all[1])];
+      expect(channelNumbered(1, all, queue, queue.first)?.name, 'News 1');
+      expect(channelNumbered(12, all, queue, queue.first)?.name, 'Sport 12');
+      expect(channelNumbered(12, all, [item(all[4])], item(all[4]))?.name, 'Other 12');
+      expect(channelNumbered(1, all, [item(all[4])], item(all[4]))?.name, 'Other 1');
+      expect(channelNumbered(99, all, queue, queue.first), isNull);
+    });
+
+    testWidgets('typed on the remote opens once whole, with its category to zap through', (t) async {
+      final fake = await news(t);
+      await type(t, [LogicalKeyboardKey.digit1]);
+      expect(find.text('1'), findsOneWidget);
+      await type(t, [LogicalKeyboardKey.numpad2]);
+      expect(find.text('12'), findsOneWidget);
+      expect(find.text('Sport 12'), findsOneWidget, reason: 'the channel it is so far');
+      expect(fake.opened, hasLength(1), reason: 'not before it is known to be whole');
+      await _wait(t, const Duration(seconds: 3));
+      expect(find.text('12'), findsNothing);
+      expect(fake.opened.last.uri, 'http://x/live/0~3.ts');
+      expect(fake.opened.last.httpHeaders, containsPair('User-Agent', 'tv'));
+      await t.sendKeyEvent(LogicalKeyboardKey.channelUp);
+      await _wait(t, const Duration(seconds: 4)); // with what it notes of how the stream started
+      expect(fake.opened.last.uri, 'http://x/live/0~4.ts');
+    });
+
+    testWidgets('goes at once with OK, and Back takes it away', (t) async {
+      final fake = await news(t);
+      await type(t, [LogicalKeyboardKey.digit2, LogicalKeyboardKey.escape]);
+      await _wait(t, const Duration(seconds: 3));
+      expect(fake.opened, hasLength(1));
+      expect(find.byType(PlayerScreen), findsOneWidget, reason: 'and does not leave');
+      await type(t, [LogicalKeyboardKey.digit2, LogicalKeyboardKey.select]);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(fake.opened.last.uri, 'http://x/live/0~2.ts');
+      await _wait(t, const Duration(seconds: 4));
+    });
+
+    testWidgets('that no channel has is said, and the one playing goes on', (t) async {
+      final fake = await news(t);
+      await type(t, [LogicalKeyboardKey.digit9, LogicalKeyboardKey.digit9]);
+      await t.pump(const Duration(milliseconds: 1600));
+      expect(find.text('No channel 99'), findsOneWidget);
+      await _wait(t, const Duration(seconds: 3));
+      expect(find.text('No channel 99'), findsNothing);
+      expect(fake.opened, hasLength(1));
+    });
+
+    testWidgets('0 goes back to the channel before, not to those only passed, and again to this', (t) async {
+      final fake = await news(t);
+      Future<void> zero() async {
+        await type(t, [LogicalKeyboardKey.digit0]);
+        await _wait(t, const Duration(seconds: 3));
+      }
+
+      await zero();
+      expect(fake.opened, hasLength(1), reason: 'none before');
+      await type(t, [LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2]);
+      await _wait(t, const Duration(seconds: 3));
+      await zero();
+      expect(fake.opened.last.uri, 'http://x/live/0~1.ts');
+      await t.sendKeyEvent(LogicalKeyboardKey.channelUp);
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.opened.last.uri, 'http://x/live/0~2.ts', reason: 'its queue is back too');
+      await t.sendKeyEvent(LogicalKeyboardKey.mediaLast);
+      await _wait(t, const Duration(seconds: 4));
+      expect(fake.opened.last.uri, 'http://x/live/0~1.ts');
+    });
+
+    testWidgets('is not asked for in a film', (t) async {
+      final fake = await _play(t, [PlayItem(url: 'http://x/movie/5.mkv', title: 'A Film', ref: MediaRef.movie(_film))]);
+      await type(t, [LogicalKeyboardKey.digit1]);
+      await _wait(t, const Duration(seconds: 3));
+      expect(fake.opened, hasLength(1));
+      expect(find.textContaining('No channel'), findsNothing);
+    });
+  });
 
   testWidgets('a copy that does not open gives way to the next one', (t) async {
     final fake = await _play(t, [

@@ -17,6 +17,17 @@ holds the place while the channel goes on coming in, and ±10 seconds move withi
 Behind the live picture, LIVE becomes how far behind and **Go live**, which jumps back to it. A new
 channel starts a new store.
 
+## A channel by its number
+
+With a channel playing, its **number** typed on the remote (or a keyboard) goes to it, as on any TV.
+The number shows over the picture with the name of the channel it is so far; it goes a second and a
+half after the last digit, or at once with OK, and Back takes it away. Any channel of the playlist
+will do: one outside the list being zapped through brings its category's. **0** alone, or the
+remote's last channel key, goes back to the channel watched before, and again to this one. Combined
+providers each number theirs from 1: the list being watched goes first, then the same provider's
+channels. An M3U's numbers are its `tvg-chno`, or else each channel's place in it. Code:
+`app/lib/player/player_numbers.dart`; on Samsung TVs, `tizen/src/screens/player.tsx`.
+
 ## Multiview
 
 **Multiview** (the grid button on a live channel) shows up to four channels at once: two side by
@@ -199,6 +210,6 @@ The player's code is `app/lib/player/player_screen.dart`: opening a title and it
 gestures and the screen's own state. Its parts, each in a file of its own, are what it draws over
 the video (`player_overlay.dart`, `player_controls.dart`, `player_panels.dart`), recording
 (`player_recording.dart`), a live channel that froze (`player_reconnect.dart`), why a stream did
-not open (`player_failure.dart`), a profile's time per day (`player_time_limit.dart`) and what it
-tells the system and hears from it (`player_system.dart`); each names what it needs of the screen.
+not open (`player_failure.dart`), a profile's time per day (`player_time_limit.dart`), a channel's
+number typed (`player_numbers.dart`) and what it tells the system and hears from it (`player_system.dart`); each names what it needs of the screen.
 `app/test/player_logic_test.dart` plays them with a player that does as each test says.

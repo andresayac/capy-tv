@@ -747,6 +747,7 @@
   "appliesNextStart": "Se aplica la próxima vez que abras la app",
   "playbackPosition": "Posición",
   "previousChannel": "Canal anterior",
+  "noChannelNumber": "No hay canal {number}",
   "subtitleOutline": "Contorno de los subtítulos",
   "subtitleBandDarkness": "Oscuridad del fondo",
   "subtitleLift": "Altura de los subtítulos",

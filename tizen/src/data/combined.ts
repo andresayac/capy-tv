@@ -46,6 +46,11 @@ export class CombinedSource implements ContentSource {
     for (const p of this.parts) p.source.kidsOnly = v;
   }
 
+  /** Which provider an id is from, to tell two apart; "" for one of a playlist that is not combined. */
+  static partIn(id: string): string {
+    return id.slice(0, Math.max(0, id.indexOf(SEP)));
+  }
+
   static wrap(part: number, id: string): string {
     return `${part}${SEP}${id}`;
   }

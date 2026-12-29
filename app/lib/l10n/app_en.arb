@@ -1676,6 +1676,14 @@
   "appliesNextStart": "This applies the next time the app opens",
   "playbackPosition": "Position",
   "previousChannel": "Previous channel",
+  "noChannelNumber": "No channel {number}",
+  "@noChannelNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "subtitleOutline": "Subtitle outline",
   "subtitleBandDarkness": "Background darkness",
   "subtitleLift": "Subtitle height",

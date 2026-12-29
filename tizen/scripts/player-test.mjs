@@ -2,7 +2,7 @@
 // their time, as on a slow line, and a panel that needs no provider: what the bar shows while a
 // skip is on its way, the next episode offered in an episode's last half minute, a film that goes
 // quiet, a version picked by hand, a slow resume, the picture's fit, the subtitles' size and band,
-// what is remembered about AVPlay's refusals, a live channel's list and My list, what another
+// what is remembered about AVPlay's refusals, a live channel's list, its number typed and My list, what another
 // device sends here, a series' episodes and intro, and the stream info. Then what the screens around
 // it do: OK pressed twice while the provider answers, a film that drops while paused, a day's time
 // used up, a panel left open at the end, a movie for adults in a kids profile, the PIN and its wait, a
@@ -968,6 +968,35 @@ await until('it to come off', async () => (await favorites()).length === 1);
 check('pressed again it comes off, and the other stays', (await favorites())[0].id === '5060', says(await favorites()));
 await wait(150);
 check('and the button says so', (await focusedLabel()) === 'Favorites', await focusedLabel());
+
+// A channel's number typed on the remote, and 0 for the one before
+const typed = () => page.evaluate(() => (document.querySelector('[data-typed]') || { innerText: '' }).innerText.replace(/\s+/g, ' '));
+const urlNow = async () => (await lab()).url;
+await press('1', 1, 150);
+await press('2', 1, 150);
+check('digits show as they are typed, with the channel they are so far', (await typed()) === '12 Channel 12', await typed());
+check('and nothing opens before the number is whole', /\/5061\./.test(await urlNow()), await urlNow());
+await until('channel 12', async () => /\/5011\./.test(await urlNow()), 5000);
+check('a moment later it goes there', (await typed()) === '', await typed());
+await press('0', 1, 100);
+await until('the one before', async () => /\/5061\./.test(await urlNow()), 5000);
+await press('0', 1, 100);
+await until('the other again', async () => /\/5011\./.test(await urlNow()), 5000);
+check('0 goes back to the channel before, and again to this', true);
+const typedOpens = (await lab()).opens;
+await press('6', 1, 100);
+await press('Escape', 1, 200);
+check('Back takes the number away, and nothing else', (await typed()) === '' && (await page.locator('.player-overlay').count()) === 1, await typed());
+await press('9', 4, 100);
+await until('no such channel to be said', () => page.evaluate(() => /No channel 9999/.test(document.body.innerText)), 4000);
+check('a number no channel has is said, and the one playing goes on', (await lab()).opens === typedOpens, says((await lab()).opens, typedOpens));
+await press('6', 1, 100);
+await press('2', 1, 100);
+await press('Enter', 1, 100);
+await until('channel 62', async () => /\/5061\./.test(await urlNow()), 1200);
+check('OK goes at once', true);
+await until('it to play', async () => (await lab()).state === 'PLAYING');
+await wait(600);
 
 // Both engines refuse the channel switched to: the quiet retry hides it, the first time
 const panelSays = () => page.evaluate(() => /isn.t playing right now/i.test(document.body.innerText));

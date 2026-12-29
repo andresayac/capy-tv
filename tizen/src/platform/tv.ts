@@ -28,6 +28,7 @@ export const Keys = {
   trackPrevious: 10232,
   trackNext: 10233,
   caption: 10221, // subtitles, on the remotes that have it
+  previousChannel: 10190, // back to the channel before, on the remotes that have it
   mts: 10195, // sound track (Multichannel Television Sound)
   red: 403,
   green: 404,
@@ -40,11 +41,11 @@ export const Keys = {
 
 const MEDIA_KEYS = [
   'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaFastForward', 'MediaRewind',
-  'MediaTrackPrevious', 'MediaTrackNext', 'ChannelUp', 'ChannelDown', 'Info', 'Caption', 'MTS',
+  'MediaTrackPrevious', 'MediaTrackNext', 'ChannelUp', 'ChannelDown', 'PreviousChannel', 'Info', 'Caption', 'MTS',
   'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
 ];
 
-/** The number keys, for the PIN pad: unregistered, the TV keeps them and the app never sees them. */
+/** The number keys, for the PIN pad and a channel's number: unregistered, the TV keeps them and the app never sees them. */
 const NUMBER_KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 /** Asks the TV to hand the media, channel and color keys to the app instead of acting on them. */

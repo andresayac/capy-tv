@@ -56,12 +56,35 @@ export function playQueue(items: PlayItem[], index = 0): Promise<void> {
 }
 
 export function playChannels(channels: LiveChannel[], index: number): void {
-  const { source } = session();
-  playQueue(
-    channels.map((c) => ({ url: source.liveUrl(c), title: c.name, channel: c, ref: liveRef(c) })),
-    index,
-  );
+  playQueue(channelItems(channels), index);
 }
+
+function channelItems(channels: LiveChannel[]): PlayItem[] {
+  const { source } = session();
+  return channels.map((c) => ({ url: source.liveUrl(c), title: c.name, channel: c, ref: liveRef(c) }));
+}
+
+/** The channel's id, for an item that is one (from My list it has no [PlayItem.channel]). */
+const channelId = (i: PlayItem): string | undefined => (i.channel ? i.channel.id : i.ref && i.ref.kind === 'live' ? i.ref.id : undefined);
+
+/**
+ * The channel of the playlist with [number]. Providers combined in one list each number theirs from
+ * 1: one of the [queue], which is what is being watched, goes first, and one of [playing]'s provider
+ * before another's (channelNumbered in app/lib/player/player_numbers.dart).
+ */
+function channelNumbered(number: number, queue: PlayItem[], playing: PlayItem): LiveChannel | undefined {
+  const { loaded } = session().catalog;
+  const found = loaded ? loaded.live.filter((c) => c.number === number) : [];
+  if (found.length < 2) return found[0];
+  const near = new Set(queue.map(channelId));
+  const part = CombinedSource.partIn(channelId(playing) || '');
+  const rank = (c: LiveChannel) => (near.has(c.id) ? 0 : 2) + (CombinedSource.partIn(c.id) === part ? 0 : 1);
+  return found.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+}
+
+/** How long after a digit a channel's number is taken as whole, and the most it may have. */
+const NUMBER_WAIT = 1500;
+const NUMBER_DIGITS = 5;
 
 function liveRef(c: LiveChannel): MediaRef {
   const r: MediaRef = { kind: 'live', id: c.id, title: c.name };
@@ -328,9 +351,18 @@ class Playback extends Notifier {
   private timeUp = false;
   private unlisten: (() => void) | null = null;
 
-  constructor(readonly items: PlayItem[], start: number, private readonly done: () => void) {
+  /** A channel's number as it is typed on the remote ("": none). */
+  typed = '';
+  private typedTimer = 0;
+  // The channel last opened with what is zapped through from it, and the one before
+  private watched: { items: PlayItem[]; index: number };
+  private before: { items: PlayItem[]; index: number } | null = null;
+
+  /** [items] become others once a channel's number leads out of them. */
+  constructor(public items: PlayItem[], start: number, private readonly done: () => void) {
     super();
     this.index = start;
+    this.watched = { items, index: start };
     this.library = session().library;
   }
 
@@ -394,7 +426,7 @@ class Playback extends Notifier {
     this.disposed = true;
     if (this.unlisten) this.unlisten();
     document.removeEventListener('visibilitychange', this.onVisibility);
-    for (const timer of [this.hideTimer, this.flashTimer, this.resumeTimer, this.watchdog, this.reopenTimer, this.zapTimer]) clearTimeout(timer);
+    for (const timer of [this.hideTimer, this.flashTimer, this.resumeTimer, this.watchdog, this.reopenTimer, this.zapTimer, this.typedTimer]) clearTimeout(timer);
     clearInterval(this.saveTimer);
     clearInterval(this.stallTimer);
     clearInterval(this.sleepCheckTimer);
@@ -719,7 +751,8 @@ class Playback extends Notifier {
     this.noteTime();
     this.saveProgress();
     // What waited to open or to give up: it would play under the prompt
-    for (const timer of [this.watchdog, this.reopenTimer, this.zapTimer]) clearTimeout(timer);
+    for (const timer of [this.watchdog, this.reopenTimer, this.zapTimer, this.typedTimer]) clearTimeout(timer);
+    this.typed = '';
     player.stop();
     for (;;) {
       const more = await showDialog<boolean>((done) => <TimeUpPrompt done={done} />);
@@ -944,11 +977,14 @@ class Playback extends Notifier {
   };
 
   /** Moves through the queue: channel zapping for live, previous/next episode on demand. Stops at the ends. */
-  go = (step: number): void => {
+  go = (step: number): void => this.play(this.items, this.index + step);
+
+  /** Plays the one at [next] of [items], the queue from now on. */
+  private play(items: PlayItem[], next: number): void {
     if (this.disposed) return; // from a side panel still open once the player closed
-    const next = this.index + step;
-    if (next < 0 || next >= this.items.length) return;
+    if (next < 0 || next >= items.length) return;
     this.saveProgress();
+    this.items = items;
     this.index = next;
     this.resumedFrom = null;
     clearTimeout(this.resumeTimer);
@@ -956,10 +992,71 @@ class Playback extends Notifier {
     if (!this.live) return this.open();
     // Zapping with the key held: only the channel stopped at opens, not each one passed
     clearTimeout(this.zapTimer);
-    this.zapTimer = window.setTimeout(() => this.open(), 350);
-  };
+    this.zapTimer = window.setTimeout(() => {
+      // The channel it leaves is the one before; not those only passed on the way
+      const left = this.watched;
+      this.watched = { items: this.items, index: this.index };
+      if (channelId(left.items[left.index]) !== channelId(this.item)) this.before = left;
+      this.open();
+    }, 350);
+  }
 
   private zapTimer = 0;
+
+  private flashText(text: string): void {
+    clearTimeout(this.flashTimer);
+    this.flashSum = 0;
+    this.flash = text;
+    this.flashTimer = window.setTimeout(() => {
+      this.flash = null;
+      this.notify();
+    }, 2000);
+    this.notify();
+  }
+
+  /** A digit of a channel's number: it goes there a moment after the last one (app/lib/player/player_numbers.dart). */
+  typeDigit(digit: number): void {
+    clearTimeout(this.typedTimer);
+    this.typed += digit;
+    if (this.typed.length >= NUMBER_DIGITS) return this.goToTyped();
+    this.typedTimer = window.setTimeout(() => this.goToTyped(), NUMBER_WAIT);
+    this.notify();
+  }
+
+  clearTyped(): void {
+    clearTimeout(this.typedTimer);
+    if (!this.typed) return;
+    this.typed = '';
+    this.notify();
+  }
+
+  /** The channel the digits typed are so far. */
+  get typedChannel(): LiveChannel | undefined {
+    return channelNumbered(Number(this.typed), this.items, this.item);
+  }
+
+  /** To the channel typed; 0 alone is the one before, as on many remotes. */
+  goToTyped(): void {
+    if (this.disposed || !this.typed) return;
+    const number = Number(this.typed);
+    const channel = this.typedChannel;
+    this.clearTyped();
+    if (!number) return this.goBefore();
+    if (!channel) return this.flashText(t('noChannelNumber', { number }));
+    if (channel.id === channelId(this.item)) return this.poke();
+    const at = this.items.findIndex((i) => channelId(i) === channel.id);
+    if (at >= 0) return this.play(this.items, at);
+    // Not among those being zapped through: its category's from now on, as if opened from there
+    const { loaded } = session().catalog;
+    const category = loaded ? loaded.live.filter((c) => c.categoryId === channel.categoryId) : [channel];
+    this.play(channelItems(category), category.indexOf(channel));
+  }
+
+  /** Back to the channel watched before this one, and with another press back to this. */
+  goBefore(): void {
+    if (this.before) this.play(this.before.items, this.before.index);
+    else this.poke();
+  }
 
   retry = (): void => this.open();
 
@@ -1119,6 +1216,7 @@ function PlayerScreen({ items, start, done }: { items: PlayItem[]; start: number
 
   useBack(() => {
     if (c.panelOpen) return false; // Back closes the panel alone
+    if (c.typed) return c.clearTyped(), true; // and only the number being typed
     c.leave();
     return true;
   });
@@ -1126,6 +1224,15 @@ function PlayerScreen({ items, start, done }: { items: PlayItem[]; start: number
   useKeys((e) => {
     if (c.panelOpen) return false; // the panel has the remote
     const k = e.keyCode;
+    if (c.isLive) {
+      const digit = k >= 48 && k <= 57 ? k - 48 : k >= 96 && k <= 105 ? k - 96 : -1; // the row's, or a keypad's
+      if (digit >= 0) return c.typeDigit(digit), true;
+      if (k === Keys.previousChannel) return c.goBefore(), true;
+      if (c.typed && k !== Keys.back && k !== Keys.escape) {
+        if (k === Keys.enter) return c.goToTyped(), true; // at once, and not a button left in focus
+        c.clearTyped(); // anything else does what it does
+      }
+    }
     if (k === Keys.playPause) {
       c.togglePlay();
       return true;
@@ -1287,12 +1394,12 @@ function PlayerScreen({ items, start, done }: { items: PlayItem[]; start: number
             </div>
             {!live && <DockButton icon="replay_10_rounded" label={t('back10')} onTap={() => c.seekBy(-SKIP)} />}
             {!live && <DockButton icon="forward_10_rounded" label={t('forward10')} onTap={() => c.seekBy(SKIP)} />}
-            {c.isLive && items.length > 1 && <DockButton icon="skip_previous_rounded" label={t('previousChannel')} onTap={c.hasPrev ? () => c.go(-1) : undefined} />}
-            {c.isLive && items.length > 1 && <DockButton icon="skip_next_rounded" label={t('nextChannel')} onTap={c.hasNext ? () => c.go(1) : undefined} />}
+            {c.isLive && c.items.length > 1 && <DockButton icon="skip_previous_rounded" label={t('previousChannel')} onTap={c.hasPrev ? () => c.go(-1) : undefined} />}
+            {c.isLive && c.items.length > 1 && <DockButton icon="skip_next_rounded" label={t('nextChannel')} onTap={c.hasNext ? () => c.go(1) : undefined} />}
             <div class="grow" />
             {!c.isLive && c.hasNext && <DockButton icon="skip_next_rounded" label={t('nextEpisode')} onTap={() => c.go(1)} />}
             {c.isLive && item.ref && <FavoriteDockButton refOf={item.ref} />}
-            {items.length > 1 && <DockButton icon="playlist_play_rounded" label={t(c.isLive ? 'playerChannels' : 'playerEpisodes')} onTap={() => c.openPanel((close) => <QueuePanel c={c} done={close} />)} />}
+            {c.items.length > 1 && <DockButton icon="playlist_play_rounded" label={t(c.isLive ? 'playerChannels' : 'playerEpisodes')} onTap={() => c.openPanel((close) => <QueuePanel c={c} done={close} />)} />}
             <DockButton icon="subtitles_rounded" label={t('audioAndSubtitles')} onTap={openTracks} />
             <DockButton icon="aspect_ratio_rounded" label={t('pictureFit')} onTap={() => c.openPanel(() => <PicturePanel c={c} />)} />
             {!live && <DockButton icon="speed_rounded" label={t('speed')} onTap={openSpeed} />}
@@ -1331,6 +1438,12 @@ function PlayerScreen({ items, start, done }: { items: PlayItem[]; start: number
           <PrimaryButton icon="skip_next_rounded" label={t('skipIntro')} onPressed={c.skipIntro} />
         </div>
       )}
+      {c.typed && (
+        <div class="panel" aria-live="polite" data-typed style={{ position: 'absolute', right: '3.2rem', top: '9.6rem', maxWidth: '34rem', background: 'var(--scrim)', padding: '1.2rem 2.2rem', textAlign: 'right' }}>
+          <div style={{ fontSize: 'calc(4rem * var(--text-scale))', lineHeight: 1.1, fontWeight: 800 }}>{c.typed}</div>
+          {c.typedChannel && <div class="ellipsis" style={{ fontWeight: 600 }}>{c.typedChannel.name}</div>}
+        </div>
+      )}
       {c.flash && (
         <div class="player-center">
           <div class="panel" style={{ borderRadius: '99.9rem', padding: '1.4rem 2.8rem', fontSize: 'calc(3.4rem * var(--text-scale))', fontWeight: 800 }}>
@@ -1341,7 +1454,7 @@ function PlayerScreen({ items, start, done }: { items: PlayItem[]; start: number
       {offered && (
         <div ref={nextBox} class="panel" style={{ position: 'absolute', right: '2.8rem', bottom: c.visible ? '15rem' : '4rem', width: '32rem', boxSizing: 'border-box', background: 'var(--scrim)', padding: '1.4rem 1.6rem' }}>
           <div class="muted" style={{ fontSize: 'calc(1.3rem * var(--text-scale))' }}>{t('nextEpisodeIn', { seconds: Math.ceil((dur - pos) / 1000) })}</div>
-          <div class="clamp2" style={{ fontWeight: 700, marginTop: '0.4rem' }}>{items[c.index + 1].subtitle || items[c.index + 1].title}</div>
+          <div class="clamp2" style={{ fontWeight: 700, marginTop: '0.4rem' }}>{c.items[c.index + 1].subtitle || c.items[c.index + 1].title}</div>
           <div class="wrap" style={{ marginTop: '1.2rem' }}>
             <PrimaryButton icon="play_arrow_rounded" label={t('playNow')} onPressed={() => c.go(1)} />
             <SecondaryButton label={t('cancel')} onPressed={c.cancelNext} />

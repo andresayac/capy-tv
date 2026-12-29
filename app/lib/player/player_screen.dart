@@ -59,6 +59,7 @@ import 'sleep_timer.dart';
 part 'player_controls.dart';
 part 'player_overlay.dart';
 part 'player_failure.dart';
+part 'player_numbers.dart';
 part 'player_panels.dart';
 part 'player_reconnect.dart';
 part 'player_recording.dart';
@@ -135,7 +136,7 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen>
-    with _PlayerRecording, _PlayerTimeLimit, _PlayerSystem, _PlayerFailure, _PlayerReconnect {
+    with _PlayerRecording, _PlayerTimeLimit, _PlayerSystem, _PlayerFailure, _PlayerReconnect, _PlayerNumbers {
   @override
   Player get player => widget.player;
   final _subs = <StreamSubscription>[];
@@ -162,10 +163,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   bool get _live => _item.isLive || (_item.ref == null && _started && player.state.duration == Duration.zero);
 
+  @override
+  late List<PlayItem> _items = widget.items; // others once a channel's number leads out of them
+  @override
   late int _index = widget.index;
   @override
-  PlayItem get _item => widget.items[_index];
-  bool get _hasNext => _index < widget.items.length - 1;
+  PlayItem get _item => _items[_index];
+  bool get _hasNext => _index < _items.length - 1;
   Timer? _saveTimer;
   Duration? _resumedFrom; // shows the "start over" pill while set
   Timer? _resumeTimer;
@@ -808,11 +812,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   /// Moves through the queue: channel zapping for live, previous/next episode for VOD.
-  Future<void> _go(int delta) async {
-    final next = _index + delta;
-    if (next < 0 || next >= widget.items.length) return;
+  Future<void> _go(int delta) => _play(_items, _index + delta);
+
+  /// Plays the one at [next] of [items], the queue from now on.
+  @override
+  Future<void> _play(List<PlayItem> items, int next) async {
+    if (next < 0 || next >= items.length) return;
     await _saveProgress();
     setState(() {
+      if (!identical(items, _items)) _startUsed.clear(); // of the places in the other queue
+      _items = items;
       _index = next;
       _resumedFrom = null;
     });
@@ -822,7 +831,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     // not each one passed with a connection and a line in the recent ones
     _zap?.cancel();
     _zap = Timer(const Duration(milliseconds: 350), () {
-      if (mounted && !_stopped) _open();
+      if (!mounted || _stopped) return;
+      _noteChannel();
+      _open();
     });
   }
 
@@ -841,6 +852,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _hide?.cancel();
     _tapLater?.cancel();
     _zap?.cancel();
+    _typedTimer?.cancel();
     _flashTimer?.cancel();
     _saveTimer?.cancel();
     _resumeTimer?.cancel();
@@ -876,6 +888,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.dispose();
   }
 
+  @override
   void _poke() {
     if (!mounted) return;
     setState(() => _visible = true);
@@ -1509,7 +1522,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (lost.isNotEmpty) _tell(lost.join(' '));
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => CastScreen(device: device, item: _item, from: position, queue: widget.items, index: _index),
+        builder: (_) => CastScreen(device: device, item: _item, from: position, queue: _items, index: _index),
       ),
     );
   }
@@ -1546,6 +1559,21 @@ class _PlayerScreenState extends State<PlayerScreen>
     final k = e.logicalKey;
     // A key held repeats: moving and zapping should, play/pause and the rest flicker on and off
     if (e is KeyRepeatEvent && !_repeats.contains(k)) return KeyEventResult.handled;
+    if (_item.isLive) {
+      if (_PlayerNumbers._digits[k] case final digit?) {
+        // The remote is the number's meanwhile: OK takes it at once, not a button left in focus
+        if (_typed.isEmpty && !_failed) _focus.requestFocus();
+        return _handled(() => _typeDigit(digit));
+      }
+      if (k == LogicalKeyboardKey.mediaLast) return _handled(_goBefore);
+      if (_typed.isNotEmpty) {
+        if (_ok.contains(k)) return _handled(_goToTyped);
+        _clearTyped(); // anything else does what it does, and Back only takes the number away
+        if (k == LogicalKeyboardKey.goBack || k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.backspace) {
+          return KeyEventResult.handled;
+        }
+      }
+    }
     if (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.keyK || k == LogicalKeyboardKey.mediaPlayPause) {
       return _handled(_togglePlay);
     }
@@ -1703,7 +1731,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// Several channels at once, this one first: this player makes way for them.
   Future<void> _openMultiview() async {
     final channels = [
-      for (final i in widget.items)
+      for (final i in _items)
         if (i.isLive) i,
     ];
     // A recording under way stops with its notice, as for a cast, rather than cut off unsaid; and
@@ -1727,7 +1755,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _item.isLive ? context.l10n.playerChannels : context.l10n.playerEpisodes,
     (ctx) => _QueuePanel(
       title: _item.isLive ? ctx.l10n.playerChannels : ctx.l10n.playerEpisodes,
-      items: widget.items,
+      items: _items,
       current: _index,
       onPick: (i) {
         Navigator.pop(ctx);
@@ -1930,6 +1958,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
+                if (_typed.isNotEmpty && !_shrunk)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    child: SafeArea(minimum: const EdgeInsets.fromLTRB(0, 96, 32, 0), child: _typedNumber(context)),
+                  ),
                 if (_flash case final flash?)
                   Semantics(
                     liveRegion: true,
@@ -1988,7 +2022,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     child: SafeArea(
                       minimum: EdgeInsets.fromLTRB(0, 0, big ? 28 : 16, _visible ? (big ? 150 : 124) : (big ? 40 : 24)),
                       child: _NextCard(
-                        next: widget.items[_index + 1],
+                        next: _items[_index + 1],
                         seconds: (st.duration - st.position).inSeconds,
                         onPlay: () => _go(1),
                         onCancel: () => setState(() => _nextCancelled = true),
