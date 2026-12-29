@@ -10,11 +10,10 @@ import { session } from '../session';
 import { PosterBackdrop } from '../ui/backdrop';
 import { AppBar, AppChip, Panel, PrimaryButton, SecondaryButton } from '../ui/components';
 import { push } from '../ui/router';
-import { movieItem } from './catalog';
+import { playMovie } from './catalog';
 import { openMovie, openSeries } from './details';
 import { Failed, Loading, NetImage, useAsync } from './home';
 import { MovieNightScreen } from './movienight';
-import { playQueue } from './player';
 
 const NAMES: Record<Mood, StringKey> = {
   laugh: 'moodLaugh',
@@ -114,7 +113,7 @@ function Pick({ pick }: { pick: Movie | Series }) {
             <div class="muted" style={{ marginTop: '0.8rem', fontWeight: 600 }}>{meta.join('   ·   ')}</div>
             {pick.plot && <p class="clamp3" style={{ lineHeight: 1.5, margin: '1.2rem 0 0' }}>{pick.plot}</p>}
             <div class="wrap" data-fgroup style={{ marginTop: '1.4rem' }}>
-              {movie && <PrimaryButton icon="play_arrow_rounded" label={t('play')} onPressed={() => playQueue([movieItem(movie)])} autofocus />}
+              {movie && <PrimaryButton icon="play_arrow_rounded" label={t('play')} onPressed={() => playMovie(movie)} autofocus />}
               <SecondaryButton
                 icon="info_outlined"
                 label={t('details')}

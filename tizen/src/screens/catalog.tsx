@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CatalogData } from '../data/catalog';
 import { movieRef as movieRefOf } from '../data/library';
 import { Movie, Series, splitGenres } from '../data/models';
+import { isAdultRating } from '../data/kids';
 import { movieBackdrop } from '../data/movie_details';
 import { categoryLabel } from '../ui/labels';
 import { profileStore } from '../data/profiles';
@@ -17,13 +18,14 @@ import { AppBar, AppChip, CapyMessage, CapyStatus, capyMoodForError, Focusable, 
 import { focusables, offer } from '../ui/focus';
 import { useMaxExtentGrid } from '../ui/grid';
 import { ListLoading } from '../ui/list_loading';
-import { push } from '../ui/router';
+import { push, toast } from '../ui/router';
 import { useRailInset } from '../ui/tab';
 import { settings } from '../data/settings';
 import { trailerServer, TrailerBackdrop } from '../ui/trailer';
 import { openMovie, openSeries } from './details';
 import { Failed, NetImage, useAsync } from './home';
-import { PlayItem, playQueue } from './player';
+import { PlayItem, playQueue, waitToPlay } from './player';
+import { adultActionsHidden, confirmPin } from './profiles';
 
 /** What browsing needs to show a movie or a series. */
 export interface CatalogItem {
@@ -57,6 +59,32 @@ export function movieItem(m: Movie): PlayItem {
   };
 }
 
+/**
+ * Plays [m], from wherever it is offered: its page, the hero, "Surprise me", movie night. In a kids
+ * profile, a movie rated for adults (R, NC-17, TV-MA, 18) takes a grown-up's PIN; with no PIN set,
+ * nothing tells a grown-up apart, and it does not play. The lists seldom say the rating: unless [m]
+ * is its [full] record, that is asked for first. When it does not come it plays as listed, or a slow
+ * panel would take every movie from the child. [pinned]: this version was picked by hand.
+ */
+export async function playMovie(m: Movie, pinned = false, full = false): Promise<void> {
+  if (profileStore.current.kids) {
+    const { source } = session();
+    let rating = m.ageRating;
+    if (!rating && !full && source.movieDetail) {
+      const record = await waitToPlay(() =>
+        Promise.race([source.movieDetail!(m), new Promise<never>((_, no) => setTimeout(() => no(new Error('timeout')), 6000))]).catch(() => m),
+      );
+      if (!record) return;
+      rating = record.ageRating;
+    }
+    if (isAdultRating(rating)) {
+      if (adultActionsHidden()) return toast(t('kidsAdultTitle'));
+      if (!(await confirmPin())) return;
+    }
+  }
+  void playQueue([{ ...movieItem(m), pinned }]); // with its other versions, should this one fail
+}
+
 export function movieCatalogItem(m: Movie): CatalogItem {
   const { source } = session();
   return {
@@ -72,7 +100,7 @@ export function movieCatalogItem(m: Movie): CatalogItem {
     added: m.added,
     trailer: () => movieTrailer(source, m),
     open: () => openMovie(m),
-    play: () => playQueue([movieItem(m)]), // with its other versions, should this one fail
+    play: () => void playMovie(m),
   };
 }
 

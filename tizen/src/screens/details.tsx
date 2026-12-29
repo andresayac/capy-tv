@@ -22,7 +22,7 @@ import { AppChip, Focusable, IconButton, Panel, PrimaryButton, SecondaryButton, 
 import { offer } from '../ui/focus';
 import { back, push, toast } from '../ui/router';
 import { TrailerBackdrop } from '../ui/trailer';
-import { Backdrop, CatalogItem, ItemRail, LoadError, movieCatalogItem, movieItem, SectionHeader, seriesCatalogItem, useLastError } from './catalog';
+import { Backdrop, CatalogItem, ItemRail, LoadError, movieCatalogItem, playMovie, SectionHeader, seriesCatalogItem, useLastError } from './catalog';
 import { NetImage, useAsync } from './home';
 import { Bar, clock, playQueue } from './player';
 
@@ -253,8 +253,8 @@ export function MovieDetailScreen({ movie, versions: given, picked, close }: { m
   if (m.country) table.push([t('country'), m.country]);
   const file = loading ? null : quality(m);
   if (file) table.push([t('quality'), file]);
-  // With its other versions, should this one fail; the fastest first unless this one was picked in Versions
-  const play = () => playQueue([{ ...movieItem(m), pinned: !!picked }]);
+  // The fastest of its versions first, unless this one was picked in Versions
+  const play = () => playMovie(m, !!picked, !!full.data);
   return (
     // [ready]: a Retry that worked goes with the remote on it, which Play then takes
     <DetailPage backdrop={m.backdrop} poster={m.poster} trailer={profileStore.current.kids ? undefined : () => movieTrailer(source, movie)} ready={full.data} title={

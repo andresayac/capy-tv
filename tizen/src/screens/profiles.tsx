@@ -77,6 +77,9 @@ export function ProfileAvatar({ profile, size = 40 }: { profile: Profile; size?:
   );
 }
 
+/** Whether opening [p] asks for a PIN: it is locked, or shows adult content. */
+export const behindPin = (p: Profile) => !!p.locked || showsAdult(p);
+
 /** Shows "Who's watching?" instead of [children] until a profile is picked, or its PIN given. */
 export function ProfileGate({ children }: { children: ComponentChildren }) {
   useNotifier(profileStore);
@@ -103,6 +106,16 @@ export function takeReopenAfterProfile(): string | null {
   return id;
 }
 
+/** A profile is being saved on this TV, which sees itself to reopenAsChanged once it has asked all it asks. */
+export let savingProfile = false;
+
+/** [p], the profile in use, may now see more or less than what is open was listed for: its playlist opens again. */
+export function reopenAsChanged(p: Profile): void {
+  reopenAfterProfile = session().playlist.id;
+  popToRoot();
+  profileStore.select(p.id);
+}
+
 /** Profiles and parental control, behind the PIN when there is one. */
 export async function openProfileSettings(): Promise<void> {
   if (!(await confirmPin())) return;
@@ -122,7 +135,7 @@ function ProfilesScreen({ reopen, done }: { reopen?: string; done?: () => void }
     if (!p) return; // deleted while this was on screen
     if (reopen && p.id === profileStore.current.id) return done && done(); // already theirs
     // Leaving a kids profile, or going to one with adult content, is for whoever has the PIN
-    const guarded = p.locked || showsAdult(p) || (profileStore.current.kids && !p.kids);
+    const guarded = behindPin(p) || (profileStore.current.kids && !p.kids);
     if (guarded && !(await confirmProfilePin(p))) return;
     if (reopen) {
       reopenAfterProfile = reopen;
@@ -278,11 +291,11 @@ function EditProfileScreen({ profile }: { profile?: Profile }) {
   const saving = useRef(false);
   const save = async () => {
     if (saving.current) return;
-    saving.current = true;
+    saving.current = savingProfile = true;
     try {
       await saveNow();
     } finally {
-      saving.current = false;
+      saving.current = savingProfile = false;
     }
   };
 
@@ -317,10 +330,7 @@ function EditProfileScreen({ profile }: { profile?: Profile }) {
     }
     if (profile && inUse(profile) && (showsAdult(profile) !== (adult && !kids) || !!profile.kids !== kids)) {
       // What is open was listed for the profile as it was
-      reopenAfterProfile = session().playlist.id;
-      popToRoot();
-      profileStore.select(id);
-      return;
+      return reopenAsChanged(profile);
     }
     back();
   };
@@ -495,15 +505,39 @@ async function forgotParentalPin(): Promise<void> {
   toast(t('pinRemoved'));
 }
 
+const MAX_PIN_WAIT = 900 * 1000;
+
+/**
+ * When the wait after wrong PINs ends, by the time the app has been running (performance.now()):
+ * the TV's date, which a child can change, neither skips it nor makes it longer. -1 until what was
+ * left from before the app started is read.
+ */
+let pinWaitEnds = -1;
+
 /** Tries at a PIN, kept over restarts (Flutter's PinTries): four digits fall to a patient child. */
 const pinTries = {
-  secondsLeft: () => Math.max(0, Math.ceil((Number(localStorage.getItem('pin.until') || 0) - Date.now()) / 1000)),
+  secondsLeft(): number {
+    if (pinWaitEnds < 0) {
+      let left = Math.max(0, Number(localStorage.getItem('pin.until') || 0) - Date.now());
+      // Longer than any wait there is, it was set with the date ahead: the longest, from now
+      if (left > MAX_PIN_WAIT) {
+        left = MAX_PIN_WAIT;
+        localStorage.setItem('pin.until', String(Date.now() + left));
+      }
+      pinWaitEnds = performance.now() + left;
+    }
+    return Math.max(0, Math.ceil((pinWaitEnds - performance.now()) / 1000));
+  },
   failed() {
     const fails = Number(localStorage.getItem('pin.fails') || 0) + 1;
     localStorage.setItem('pin.fails', String(fails));
-    if (fails >= 5) localStorage.setItem('pin.until', String(Date.now() + Math.min(30 * Math.pow(2, Math.min(fails - 5, 10)), 900) * 1000));
+    if (fails < 5) return;
+    const wait = Math.min(30000 * Math.pow(2, Math.min(fails - 5, 10)), MAX_PIN_WAIT);
+    pinWaitEnds = performance.now() + wait;
+    localStorage.setItem('pin.until', String(Date.now() + wait));
   },
   passed() {
+    pinWaitEnds = 0;
     localStorage.removeItem('pin.fails');
     localStorage.removeItem('pin.until');
   },

@@ -9,7 +9,7 @@ import { player } from '../platform/player';
 import { Backdrop } from '../ui/backdrop';
 import { popToRoot, push, useBack, useOnTop } from '../ui/router';
 import { hm } from './guide';
-import { confirmProfilePin } from './profiles';
+import { behindPin, confirmProfilePin } from './profiles';
 
 const FADE_IN = 900;
 const FADE_OUT = 300;
@@ -53,7 +53,10 @@ export function watchIdle(): void {
  */
 async function relock(): Promise<void> {
   const p = profileStore.current;
-  if (relocking || !p.locked || profileStore.choosing || player.state !== 'idle') return;
+  // One not locked that shows adult content asks as "Who's watching?" does: with a PIN to ask for,
+  // and someone else to pick when it is not given
+  const guarded = p.locked || (behindPin(p) && profileStore.hasPin && profileStore.profiles.length > 1);
+  if (relocking || !guarded || profileStore.choosing || player.state !== 'idle') return;
   relocking = true;
   const ok = await confirmProfilePin(p, false);
   relocking = false;

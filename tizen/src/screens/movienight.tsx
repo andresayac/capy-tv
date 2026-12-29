@@ -13,11 +13,10 @@ import { PosterBackdrop } from '../ui/backdrop';
 import { AppBar, PrimaryButton, SecondaryButton, Spinner, useNotifier } from '../ui/components';
 import { activeLayer, settle } from '../ui/focus';
 import { trailerServer } from '../ui/trailer';
-import { movieItem } from './catalog';
+import { playMovie } from './catalog';
 import { BridgeFailure, QrCard } from './connect';
 import { openMovie, openSeries } from './details';
 import { NetImage } from './home';
-import { playQueue } from './player';
 
 const TITLES = 6;
 
@@ -81,7 +80,7 @@ export function MovieNightScreen({ data, library, mood, series }: { data: Catalo
             <h1 class="display-small" style={{ marginTop: '0.8rem' }}>{winner.title}</h1>
             <div class="muted" style={{ marginTop: '1rem', fontWeight: 600 }}>{votes(winner)}</div>
             <div class="wrap" data-fgroup style={{ marginTop: '2.4rem' }}>
-              {movie && <PrimaryButton icon="play_arrow_rounded" label={t('play')} onPressed={() => playQueue([movieItem(movie)])} autofocus />}
+              {movie && <PrimaryButton icon="play_arrow_rounded" label={t('play')} onPressed={() => playMovie(movie)} autofocus />}
               <SecondaryButton
                 icon="info_outlined"
                 label={t('details')}

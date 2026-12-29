@@ -31,6 +31,7 @@ import { CAST_FOR, castRequest } from '../sync/cast';
 import { HomeTab, playFromLibrary } from './hometab';
 import { SearchTab } from './search';
 import { playChannels } from './player';
+import { reopenAsChanged, savingProfile } from './profiles';
 
 /** What a catalog had, by id: all "Update list" keeps of the old one, to say what is new. */
 interface KnownIds {
@@ -162,11 +163,19 @@ function HomeScreen({ source }: { source: ContentSource }) {
   const rail = useRef<HTMLDivElement>(null);
 
   // Its profile deleted on another device (by sync) while its playlist is open here: the playlist
-  // closes, as when it is deleted here, so nothing more is saved for it; whoever is here picks again
+  // closes, as when it is deleted here, so nothing more is saved for it; whoever is here picks again.
+  // Made a kids one there, or its adult content hidden or shown: what is open was listed for the
+  // profile as it was, and the playlist opens again
   useEffect(() => {
     const profile = profileStore.current.id;
+    let closing = false; // opening it again tells the store's listeners, this one still among them
     return profileStore.listen(() => {
-      if (!profileStore.profiles.some((p) => p.id === profile)) popToRoot();
+      if (closing || savingProfile) return;
+      const p = profileStore.profiles.filter((x) => x.id === profile)[0];
+      if (!p) return popToRoot();
+      if (source.kidsOnly === !!p.kids && source.hideAdult === !showsAdult(p)) return;
+      closing = true;
+      reopenAsChanged(p);
     });
   }, []);
   // Each tab remembers what was focused in it, as Flutter's FocusScope per tab does
