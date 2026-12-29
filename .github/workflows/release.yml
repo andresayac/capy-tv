@@ -168,6 +168,50 @@ jobs:
       - name: Remove the key
         if: always()
         run: rm -f ../.env
+      # Installed as an update is, with nobody to ask: the installer opens the app at the end, which
+      # shows its window once it has drawn something
+      - name: Does it open
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\setup.log"
+          $setup = Start-Process "$env:GITHUB_WORKSPACE\CapyTV-Setup.exe" -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log"
+          $null = $setup.Handle # else its exit code is not kept
+          # Not Start-Process -Wait, which would wait for the app it opens too
+          if (-not $setup.WaitForExit(180000) -or $setup.ExitCode -ne 0) {
+            Get-Content $log -Tail 40 -ErrorAction Ignore
+            Write-Output "::error::The installer did not finish (exit code $($setup.ExitCode))"
+            exit 1
+          }
+          $exe = "$env:LOCALAPPDATA\Programs\Capy TV\capy_tv.exe"
+          $app = $null
+          for ($i = 0; $i -lt 60 -and -not ($app -and $app.MainWindowHandle -ne 0); $i++) {
+            Start-Sleep 1
+            $app = Get-Process capy_tv -ErrorAction Ignore | Where-Object Path -eq $exe | Select-Object -First 1
+          }
+          $shown = $app -and $app.MainWindowHandle -ne 0
+          if ($shown) { Start-Sleep 20 } # one that fails as it starts would be gone by then
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+            $picture.Save("$env:RUNNER_TEMP\windows-start.png")
+          } catch {
+            Write-Output "::warning::No screenshot: $_"
+          }
+          if (-not $shown -or $app.HasExited) {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction Ignore |
+              Where-Object Message -like '*capy_tv*' | Select-Object -First 5 | Format-List TimeCreated, ProviderName, Message
+            Write-Output "::error::$(if (-not $app) { 'The app did not start' } elseif (-not $shown) { 'The app showed no window' } else { 'The app closed by itself' })"
+            exit 1
+          }
+          Stop-Process $app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: check-windows-screenshot
+          path: ${{ runner.temp }}/windows-start.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
