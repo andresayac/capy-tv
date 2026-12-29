@@ -747,6 +747,78 @@ void main() {
         await t.pump(const Duration(seconds: 31));
       });
 
+      testWidgets("wrong tries at the parental PIN add up, though a profile's own is typed right between", (t) async {
+        late Profile teen;
+        await t.runAsync(() async {
+          await store.setPin('1111');
+          teen = await store.add('Teen');
+          await store.setProfilePin(teen.id, '7777');
+          await store.select(teen.id);
+        });
+        await t.pumpWidget(
+          app(
+            Builder(
+              builder: (context) => Column(
+                children: [
+                  TextButton(onPressed: () => confirmPin(context), child: const Text('parental')),
+                  TextButton(
+                    onPressed: () => confirmProfilePin(context, store.current, forgot: false),
+                    child: const Text('own'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await t.tap(find.text('parental'));
+        await t.pumpAndSettle();
+        for (var i = 0; i < 4; i++) {
+          await type(t, '2222');
+        }
+        await t.tap(find.byIcon(Icons.close_rounded));
+        await t.pumpAndSettle();
+        await t.tap(find.text('own'));
+        await t.pumpAndSettle();
+        await type(t, '7777');
+        expect(find.byType(Dialog), findsNothing);
+        await t.tap(find.text('parental'));
+        await t.pumpAndSettle();
+        await type(t, '2222');
+        expect(find.textContaining('Too many tries'), findsOneWidget);
+        await t.runAsync(() async {
+          await PinTries.passed();
+          // A profile's own go with its PIN, and with it
+          for (final end in [() => store.setProfilePin(teen.id, null), () => store.remove(teen.id)]) {
+            for (var i = 0; i < 5; i++) {
+              await PinTries.failed(teen.id);
+            }
+            expect(await PinTries.secondsLeft(teen.id), greaterThan(0));
+            expect(await PinTries.secondsLeft(), 0);
+            await end();
+            expect((await SharedPreferences.getInstance()).getKeys().where((k) => k.startsWith('pin.')), isEmpty);
+          }
+        });
+        await t.pump(const Duration(seconds: 31));
+      });
+
+      test("the wait after wrong tries does not go by the device's date alone", () async {
+        final prefs = await SharedPreferences.getInstance();
+        int inMinutes(int m) => DateTime.now().add(Duration(minutes: m)).millisecondsSinceEpoch;
+        // Set with the date a year ahead, now right again: the longest there is, counting down
+        await prefs.setInt('pin.until', inMinutes(365 * 24 * 60));
+        expect(await PinTries.secondsLeft(), 900);
+        expect(prefs.getInt('pin.until'), lessThanOrEqualTo(inMinutes(15)));
+        await PinTries.passed();
+        // The date moved an hour ahead during the wait: as if it had been set an hour ago
+        for (var i = 0; i < 5; i++) {
+          await PinTries.failed();
+        }
+        await prefs.setInt('pin.until', inMinutes(-60));
+        expect(await PinTries.secondsLeft(), inInclusiveRange(29, 30));
+        await PinTries.passed();
+        expect(await PinTries.secondsLeft(), 0);
+      });
+
       testWidgets('back from the background after a long while, a profile behind a PIN asks again', (t) async {
         late Profile bro;
         final navigator = GlobalKey<NavigatorState>();

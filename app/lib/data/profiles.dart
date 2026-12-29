@@ -247,6 +247,7 @@ class ProfileStore extends ChangeNotifier {
     _all[id] = Profile(id: id, name: '', deleted: true, at: max(_now(), p.at + 1));
     if (id == _current) _chosen = false; // whoever was in it picks again, PINs and all
     await Library.dropProfile(id);
+    await PinTries.passed(id);
     await _save();
   }
 
@@ -276,6 +277,7 @@ class ProfileStore extends ChangeNotifier {
     final p = _all[id];
     if (p == null) return;
     _all[id] = p.copyWith(pin: hashed, locked: pin != null, at: max(_now(), p.at + 1));
+    await PinTries.passed(id); // those were tries at the one before
     await _save();
   }
 
@@ -296,6 +298,7 @@ class ProfileStore extends ChangeNotifier {
     if (jsonEncode(toJson()) == before) return false;
     for (final id in gone) {
       await Library.dropProfile(id);
+      await PinTries.passed(id);
     }
     await _save();
     return true;
@@ -346,26 +349,49 @@ class ProfileStore extends ChangeNotifier {
 
 /// Tries at a PIN, kept over restarts: four digits fall to a patient child. Five go free, then each
 /// wrong one waits longer, up to a quarter of an hour.
+///
+/// Counted for each PIN apart, a profile's own by its id and the parental one with none: typing right
+/// the one they know would otherwise clear what a child has missed at the other.
 abstract final class PinTries {
-  static const _fails = 'pin.fails', _until = 'pin.until';
+  static String _key(String name, String? profile) => profile == null ? 'pin.$name' : 'pin.$name.$profile';
+  static String _fails(String? profile) => _key('fails', profile);
+  static String _until(String? profile) => _key('until', profile);
 
-  static Future<int> secondsLeft() async {
-    final until = (await SharedPreferences.getInstance()).getInt(_until) ?? 0;
-    return max(0, ((until - DateTime.now().millisecondsSinceEpoch) / 1000).ceil());
+  static const _longest = 900; // seconds
+
+  /// The waits set since the app started, by a clock that the device's date does not move.
+  static final _waits = <String?, (Stopwatch, int seconds)>{};
+
+  static Future<int> secondsLeft([String? profile]) async {
+    final prefs = await SharedPreferences.getInstance();
+    final until = prefs.getInt(_until(profile));
+    if (until == null) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var left = ((until - now) / 1000).ceil();
+    if (left > _longest) {
+      // No wait is that long: the device's date was ahead when it was set, and is right again
+      left = _longest;
+      await prefs.setInt(_until(profile), now + left * 1000);
+    }
+    // The date moved ahead does not end it
+    if (_waits[profile] case (final since, final seconds)?) left = max(left, seconds - since.elapsed.inSeconds);
+    return max(0, left);
   }
 
-  static Future<void> failed() async {
+  static Future<void> failed([String? profile]) async {
     final prefs = await SharedPreferences.getInstance();
-    final fails = (prefs.getInt(_fails) ?? 0) + 1;
-    await prefs.setInt(_fails, fails);
+    final fails = (prefs.getInt(_fails(profile)) ?? 0) + 1;
+    await prefs.setInt(_fails(profile), fails);
     if (fails < 5) return;
-    final seconds = min(30 * (1 << min(fails - 5, 10)), 900);
-    await prefs.setInt(_until, DateTime.now().millisecondsSinceEpoch + seconds * 1000);
+    final seconds = min(30 * (1 << min(fails - 5, 10)), _longest);
+    _waits[profile] = (Stopwatch()..start(), seconds);
+    await prefs.setInt(_until(profile), DateTime.now().millisecondsSinceEpoch + seconds * 1000);
   }
 
-  static Future<void> passed() async {
+  static Future<void> passed([String? profile]) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_fails);
-    await prefs.remove(_until);
+    _waits.remove(profile);
+    await prefs.remove(_fails(profile));
+    await prefs.remove(_until(profile));
   }
 }

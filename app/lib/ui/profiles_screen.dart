@@ -914,6 +914,7 @@ Future<bool> confirmProfilePin(BuildContext context, Profile p, {bool forgot = t
     wrong: l.wrongPin,
     forgot: forgot,
     limited: true,
+    profile: p.id,
   );
   if (pin != _forgotPin) return pin != null;
   if (context.mounted) await _forgotProfilePin(context, p);
@@ -987,7 +988,8 @@ Future<String?> askNewPin(BuildContext context, {String? title}) async {
 
 /// A four-digit pad. Returns the PIN once [check] accepts it (any, without one); null when
 /// cancelled. Digits come from the pad, the keyboard or a remote's number keys. With [forgot], it
-/// also offers "I forgot the PIN".
+/// also offers "I forgot the PIN". With [limited], wrong tries make it wait (see [PinTries]): those
+/// at the PIN of [profile], or at the parental one.
 Future<String?> showPinPad(
   BuildContext context, {
   required String title,
@@ -995,19 +997,21 @@ Future<String?> showPinPad(
   String? wrong,
   bool forgot = false,
   bool limited = false,
+  String? profile,
 }) => showDialog<String>(
   context: context,
-  builder: (_) => _PinPad(title: title, check: check, wrong: wrong, forgot: forgot, limited: limited),
+  builder: (_) => _PinPad(title: title, check: check, wrong: wrong, forgot: forgot, limited: limited, profile: profile),
 );
 
 class _PinPad extends StatefulWidget {
-  const _PinPad({required this.title, this.check, this.wrong, this.forgot = false, this.limited = false});
+  const _PinPad({required this.title, this.check, this.wrong, this.forgot = false, this.limited = false, this.profile});
 
   final String title;
   final Future<bool> Function(String pin)? check;
   final String? wrong;
   final bool forgot;
   final bool limited; // a PIN that exists: see PinTries
+  final String? profile; // whose PIN it is; null for the parental one
 
   @override
   State<_PinPad> createState() => _PinPadState();
@@ -1034,7 +1038,7 @@ class _PinPadState extends State<_PinPad> {
   }
 
   Future<void> _waitIfDue() async {
-    final left = await PinTries.secondsLeft();
+    final left = await PinTries.secondsLeft(widget.profile);
     if (!mounted) return;
     setState(() {
       _wait = left;
@@ -1060,7 +1064,7 @@ class _PinPadState extends State<_PinPad> {
     if (_pin.length < length) return;
     _checking = true;
     final ok = await (widget.check?.call(_pin) ?? Future.value(true));
-    if (widget.limited) await (ok ? PinTries.passed() : PinTries.failed());
+    if (widget.limited) await (ok ? PinTries.passed(widget.profile) : PinTries.failed(widget.profile));
     _checking = false;
     if (!mounted) return;
     if (ok) {
