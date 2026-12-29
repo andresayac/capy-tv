@@ -343,4 +343,20 @@ void main() {
     expect(find.byType(MultiviewScreen, skipOffstage: false), findsNothing);
     await close(t);
   });
+
+  testWidgets('left while its channels are let go: the screen it came from stays, with no player over it', (t) async {
+    final closed = Completer<void>();
+    stopping = closed.future;
+    await show(t);
+    await t.tap(find.text(l.multiviewFull));
+    await t.pump();
+    t.state<NavigatorState>(find.byType(Navigator)).pop();
+    await t.pump(const Duration(milliseconds: 50)); // on its way out, still on screen
+    expect(find.byType(MultiviewScreen), findsOneWidget);
+    closed.complete();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('home'), findsOneWidget);
+    expect(log, ['p1 open 1', 'p1 stopped']);
+    await close(t);
+  });
 }

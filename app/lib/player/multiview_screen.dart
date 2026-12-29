@@ -94,6 +94,7 @@ class _Tile {
   }
 
   void dispose() {
+    turn++; // removed as it opened: it does not go on to
     watchdog?.cancel();
     for (final s in subs) {
       s.cancel();
@@ -441,6 +442,9 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     // The player takes the place of the screen on top, which has to be this one: with the picker
     // open (the time ran out meanwhile), Multiview stayed under the player, counting no time
     final route = ModalRoute.of(context);
+    // Left meanwhile, and only fading out: there is nothing to take the place of, and looking for it
+    // would close every screen of the app
+    if (route == null || !route.isActive) return;
     Navigator.of(context).popUntil((r) => r == route);
     final queue = index >= 0 ? widget.channels : [item];
     unawaited(widget.playFull(context, queue, index: index >= 0 ? index : 0, replace: true));
