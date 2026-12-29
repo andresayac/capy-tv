@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -55,6 +56,12 @@ class SyncService extends ChangeNotifier {
   /// How long quiet changes (progress during playback) may wait.
   @visibleForTesting
   static var quietDelay = const Duration(minutes: 2);
+
+  /// How long after a failed sync it is tried again; each one that fails after it waits twice as
+  /// long, up to [_longestRetry].
+  @visibleForTesting
+  static var retryDelay = const Duration(seconds: 5);
+  static const _longestRetry = Duration(minutes: 5);
 
   static const _accountKey = 'sync.account';
   static const _stateKey = 'sync.state';
@@ -407,9 +414,10 @@ class SyncService extends ChangeNotifier {
 
   StreamSubscription<Object>? _librarySaves;
   AppLifecycleListener? _lifecycle;
-  Timer? _debounce, _lazy, _reconnect;
+  Timer? _debounce, _lazy, _reconnect, _retry;
   WebSocket? _socket;
   var _socketFailures = 0;
+  var _failures = 0; // syncs failed in a row
   var _applying = false; // changes made by sync itself are not local changes
 
   /// Starts listening for changes here and elsewhere; completes after the first sync.
@@ -425,7 +433,7 @@ class SyncService extends ChangeNotifier {
         syncNow();
         _askForUpdate();
       },
-      onPause: () => _lazy != null ? syncNow() : null,
+      onPause: () => _debounce != null || _lazy != null || _status == SyncStatus.offline ? syncNow() : null,
     );
     _connect();
     return syncNow();
@@ -486,9 +494,11 @@ class SyncService extends ChangeNotifier {
     _debounce?.cancel();
     _lazy?.cancel();
     _reconnect?.cancel();
+    _retry?.cancel();
     _socket?.close();
     _client?.close();
-    _client = _librarySaves = _lifecycle = _debounce = _lazy = _reconnect = _socket = null;
+    _client = _librarySaves = _lifecycle = _debounce = _lazy = _reconnect = _retry = _socket = null;
+    _failures = 0;
   }
 
   void _changed() {
@@ -540,6 +550,16 @@ class SyncService extends ChangeNotifier {
     });
   }
 
+  /// Tries a failed sync again with growing pauses. The socket may have outlived the failure (a
+  /// moment without network, one bad answer from a proxy), and then nothing else would.
+  void _retryLater({bool soon = true}) {
+    var wait = retryDelay * (1 << min(_failures++, 10));
+    if (!soon || wait > _longestRetry) wait = _longestRetry;
+    _retry?.cancel();
+    // Not all the devices at once, when it is the server that comes back
+    _retry = Timer(wait * (0.75 + Random().nextDouble() / 2), syncNow);
+  }
+
   Future<void>? _running;
   var _again = false;
 
@@ -567,12 +587,16 @@ class SyncService extends ChangeNotifier {
     final client = _client!, keys = _keys!;
     _debounce?.cancel();
     _lazy?.cancel();
-    _debounce = _lazy = null;
+    _retry?.cancel();
+    _debounce = _lazy = _retry = null;
     _setStatus(SyncStatus.syncing);
     try {
       // Earlier web builds advanced past encrypted items that dart:io's gzip could not open.
       // Replay once with the browser-capable reader, keeping local edits and deletion history.
       if (isWeb && _state.webReader < 1) _state.rev = 0;
+      // Earlier versions took no notice of some settings of a playlist (see [_content]): once more
+      // from the start, for those the account has and this device left
+      if (_state.playlistFields < 1) _state.rev = 0;
       final joining = !_state.joined;
       // Changes here are noted before fetching, so they are not taken for older ones; when
       // joining, what the account has comes first
@@ -582,6 +606,7 @@ class SyncService extends ChangeNotifier {
       await _push(client, keys);
       if (client != _client) return; // signed out meanwhile
       _lastSync = DateTime.now();
+      _failures = 0;
       _setStatus(SyncStatus.synced);
     } on SyncException catch (e) {
       if (client != _client) return;
@@ -595,11 +620,15 @@ class SyncService extends ChangeNotifier {
       } else {
         _problem = e.problem == SyncProblem.network ? null : e.problem;
         _setStatus(SyncStatus.offline);
+        _retryLater();
       }
     } on Object catch (e, stack) {
-      // Not the server's doing (storage, a bug): report it, and let the next change try again
+      // Not the server's doing (storage, a bug): report it, and let the next change try again, or
+      // a while
       debugPrint('sync failed: $e\n$stack');
-      if (client == _client) _setStatus(SyncStatus.offline);
+      if (client != _client) return;
+      _setStatus(SyncStatus.offline);
+      _retryLater(soon: false);
     }
   }
 
@@ -607,13 +636,19 @@ class SyncService extends ChangeNotifier {
 
   String _syncId(Playlist p) => _state.ids[p.id] ?? p.id;
 
-  static String _content(Playlist p) => jsonEncode({
+  /// What tells whether a playlist changed. Its less common settings are there only when set, so
+  /// the fingerprints earlier versions noted without them hold for every other playlist; without
+  /// [settings], as those versions had it.
+  static String _content(Playlist p, {bool settings = true}) => jsonEncode({
     'name': p.name,
     'type': p.type.name,
     'url': p.url,
     'username': p.username,
     'password': p.password,
     if (p.members.isNotEmpty) 'members': p.members,
+    if (settings && p.userAgent.isNotEmpty) 'userAgent': p.userAgent,
+    if (settings && p.guideShift != 0) 'guideShift': p.guideShift,
+    if (settings && p.extra.isNotEmpty) 'extra': _inOrder(p.extra),
   });
 
   /// [p] as the account knows it: a combined playlist names the playlists it joins by their sync
@@ -639,7 +674,12 @@ class SyncService extends ChangeNotifier {
       final fp = await keys.fingerprint(_content(_outgoing(p)));
       final known = _state.playlists[id];
       if (known == null || known.deleted || known.fp != fp) {
-        _state.playlists[id] = _Known(at: max(now, (known?.at ?? 0) + 1), fp: fp, dirty: true);
+        // Settings an earlier version did not look at may never have been sent: they go now, but as
+        // old as the rest of it, so a change made elsewhere meanwhile wins over them
+        final unseen =
+            _state.playlistFields < 1 && known?.fp == await keys.fingerprint(_content(_outgoing(p), settings: false));
+        final next = (known?.at ?? 0) + 1;
+        _state.playlists[id] = _Known(at: unseen ? next : max(now, next), fp: fp, dirty: true);
       }
     }
     for (final MapEntry(key: id, value: known) in _state.playlists.entries.toList()) {
@@ -658,9 +698,13 @@ class SyncService extends ChangeNotifier {
     }
     final playlists = <Map<String, dynamic>>[], libraries = <Map<String, dynamic>>[], casts = <Map<String, dynamic>>[];
     Map<String, dynamic>? profiles;
+    final gone = <String>{};
     var openedAll = true;
     for (final item in changes.items) {
-      if (item.payload == null) continue;
+      if (item.payload == null) {
+        gone.add(item.id);
+        continue;
+      }
       try {
         final envelope = await keys.open(item.id, item.payload!) as Map<String, dynamic>;
         final key = envelope['key'] as String;
@@ -679,11 +723,27 @@ class SyncService extends ChangeNotifier {
         debugPrint('sync: an item could not be opened: ${e.runtimeType}');
       }
     }
+    // A library deleted with its profile or playlist is no longer there: if a later change here
+    // brings those back, the push sends it again
+    if (gone.isNotEmpty) {
+      for (final id in _state.libraries.keys.toList()) {
+        if (gone.contains(await keys.itemId('library/$id'))) _state.libraries.remove(id);
+      }
+    }
     // Playlists that are here under their own id first, so those found by provider account
-    // (when joining) cannot take their place
+    // (when joining) cannot take their place. Combined ones after all the others: by then the
+    // ones they join are here, whatever their id on this device
     final here = {for (final p in await PlaylistStore.instance.load()) _syncId(p)};
     String id(Map<String, dynamic> e) => (e['key'] as String).substring((e['key'] as String).indexOf('/') + 1);
-    playlists.sort((a, b) => (here.contains(id(a)) ? 0 : 1) - (here.contains(id(b)) ? 0 : 1));
+    int place(Map<String, dynamic> e) {
+      final combined = switch (e['data']) {
+        {'type': 'combined'} => true,
+        _ => false,
+      };
+      return (combined ? 2 : 0) + (here.contains(id(e)) ? 0 : 1);
+    }
+
+    playlists.sort((a, b) => place(a) - place(b));
     _applying = true;
     try {
       // Profiles first: libraries belong to them
@@ -703,6 +763,11 @@ class SyncService extends ChangeNotifier {
         } on Object catch (x) {
           debugPrint('sync: skipped a playlist it cannot take: $x');
         }
+      }
+      try {
+        await _mendMembers();
+      } on Object catch (x) {
+        debugPrint('sync: combined playlists left as they were: $x');
       }
       for (final e in libraries) {
         try {
@@ -727,14 +792,32 @@ class SyncService extends ChangeNotifier {
     if (!openedAll) throw const SyncException(SyncProblem.server);
     _state.rev = changes.at.rev;
     _state.webReader = 1;
+    _state.playlistFields = 1;
     _state.joined = true;
     await _saveState();
+  }
+
+  /// Combined playlists that came before one they join was known here (or were saved so by an earlier
+  /// version) name it by its sync id, which no playlist here has: by its id here from now on. The
+  /// account keeps them as they are.
+  Future<void> _mendMembers() async {
+    final list = await PlaylistStore.instance.load();
+    for (final p in list) {
+      // Each once: it may have been added again by hand, as it was not seen in it
+      final members = {
+        for (final m in p.members)
+          list.any((x) => x.id == m) ? m : list.where((x) => _syncId(x) == m).firstOrNull?.id ?? m,
+      }.toList();
+      if (!listEquals(members, p.members)) await PlaylistStore.instance.update(p.copyWith(members: members));
+    }
   }
 
   Future<void> _applyPlaylist(SyncKeys keys, String id, Map<String, dynamic> e) async {
     final at = e['at'] as int;
     final known = _state.playlists[id];
-    if (known != null && known.at >= at) return; // what is here is as new or newer
+    if (known != null && known.at > at) return; // what is here is newer
+    // Or the same, which is taken again only for the settings an earlier version left (see _syncOnce)
+    if (known != null && known.at == at && (known.dirty || _state.playlistFields > 0)) return;
     final store = PlaylistStore.instance;
     final list = await store.load();
     var local = list.where((p) => _syncId(p) == id).firstOrNull;
@@ -905,6 +988,7 @@ class _SyncState {
       ..epoch = j['epoch'] as int
       ..rev = j['rev'] as int
       ..webReader = j['webReader'] as int? ?? 0
+      ..playlistFields = j['playlistFields'] as int? ?? 0
       ..joined = j['joined'] == true
       ..playlists.addAll({
         for (final MapEntry(:key, :value) in (j['playlists'] as Map<String, dynamic>).entries)
@@ -918,6 +1002,7 @@ class _SyncState {
   var epoch = 0; // which account, among those that had this email
   var rev = 0; // the account's revision this device has caught up with
   var webReader = 0; // 1: can read the gzip-compressed items in browsers
+  var playlistFields = 1; // 0: saved by a version that compared only some of a playlist's settings
   var joined = false; // synced with the account at least once
   final playlists = <String, _Known>{}; // by sync id
   final libraries = <String, String>{}; // by sync id[@profile]: fingerprint of what the server has
@@ -937,6 +1022,7 @@ class _SyncState {
     'epoch': epoch,
     'rev': rev,
     'webReader': webReader,
+    'playlistFields': playlistFields,
     'joined': joined,
     'playlists': {for (final MapEntry(:key, :value) in playlists.entries) key: value.toJson()},
     'libraries': libraries,

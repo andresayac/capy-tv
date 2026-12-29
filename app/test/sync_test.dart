@@ -565,6 +565,186 @@ void main() {
       other.close();
     });
 
+    test('a sync that fails while the socket stays open is tried again by itself', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final wait = SyncService.retryDelay;
+      SyncService.retryDelay = const Duration(milliseconds: 200);
+      addTearDown(() => SyncService.retryDelay = wait);
+      final other = await _OtherDevice.create(url, 'retry@example.com', 'correct horse');
+      final proxy = await _Proxy.start(url);
+      addTearDown(proxy.stop);
+      final sync = SyncService.instance;
+      await sync.signIn(server: proxy.url, email: 'retry@example.com', password: 'correct horse');
+      await eventually(() async => proxy.sockets == 1 && sync.status == SyncStatus.synced);
+      proxy.failing = 3; // the proxy before the server answers with an error for a moment
+      await PlaylistStore.instance.add(_provider);
+      await eventually(() async => sync.status == SyncStatus.offline);
+      await eventually(() async => await other.read('playlist/x1') != null);
+      await eventually(() async => sync.status == SyncStatus.synced);
+      expect((proxy.failing, proxy.sockets), (0, 1), reason: 'not because the socket came back');
+      await sync.signOut();
+      other.close();
+    });
+
+    test("a playlist's guide shift or user agent alone is a change too, here and elsewhere", () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'shift@example.com', 'correct horse');
+      await other.put([
+        await other.item('playlist/x1', {'at': _ago(const Duration(minutes: 5)), 'data': _provider.toJson()}),
+      ]);
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'shift@example.com', password: 'correct horse');
+      final store = PlaylistStore.instance;
+      Future<Map<String, dynamic>> there() async => (await other.read('playlist/x1'))!['data'] as Map<String, dynamic>;
+
+      await store.update((await store.load()).single.copyWith(guideShift: 60));
+      await eventually(() async => (await there())['guideShift'] == 60);
+      await store.update(Playlist.fromJson({...(await store.load()).single.toJson(), 'userAgent': 'Box/1'}));
+      await eventually(() async => (await there())['userAgent'] == 'Box/1');
+
+      Future<Playlist> from(Map<String, dynamic> data) async {
+        await other.put([
+          await other.item('playlist/x1', {'at': _ago(Duration.zero) + 1000, 'data': data}),
+        ]);
+        await sync.syncNow();
+        return (await store.load()).single;
+      }
+
+      expect((await from({..._provider.toJson(), 'guideShift': 120, 'userAgent': 'Box/1'})).guideShift, 120);
+      await Future<void>.delayed(const Duration(milliseconds: 5)); // a later time than the one before
+      expect((await from({..._provider.toJson(), 'guideShift': 120, 'userAgent': 'Box/2'})).userAgent, 'Box/2');
+      await sync.signOut();
+      other.close();
+    });
+
+    test('settings an earlier version did not send go out after updating, over no later change', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'update@example.com', 'correct horse');
+      final at = _ago(const Duration(minutes: 5));
+      Map<String, dynamic> list(String id, {int shift = 0, String password = 'pw'}) =>
+          _provider.copyWith(id: id, name: id, password: password, guideShift: shift).toJson()..['username'] = id;
+      await other.put([
+        await other.item('playlist/unsent', {'at': at, 'data': list('unsent')}),
+        await other.item('playlist/left', {'at': at, 'data': list('left', shift: 30)}),
+        await other.item('playlist/changed', {'at': at, 'data': list('changed', shift: 90)}),
+      ]);
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'update@example.com', password: 'correct horse');
+      await sync.closeForTests();
+      // As the version before left it: a shift set here, one not taken from the account, and
+      // fingerprints without them
+      final store = PlaylistStore.instance;
+      for (final p in await store.load()) {
+        await store.update(p.copyWith(guideShift: {'unsent': 60, 'left': 0, 'changed': 90}[p.id]));
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final state = jsonDecode(prefs.getString('sync.state')!) as Map<String, dynamic>..remove('playlistFields');
+      for (final p in await store.load()) {
+        state['playlists'][p.id]['fp'] = await other.keys.fingerprint(
+          jsonEncode({
+            'name': p.name,
+            'type': p.type.name,
+            'url': p.url,
+            'username': p.username,
+            'password': p.password,
+          }),
+        );
+      }
+      await prefs.setString('sync.state', jsonEncode(state));
+      // And a password changed elsewhere while this device was off
+      await other.put([
+        await other.item('playlist/changed', {
+          'at': _ago(const Duration(minutes: 1)),
+          'data': list('changed', shift: 90, password: 'new'),
+        }),
+      ]);
+
+      await sync.start();
+      await sync.syncNow();
+      expect(sync.status, SyncStatus.synced);
+      final mine = {for (final p in await store.load()) p.id: p};
+      expect((mine['unsent']!.guideShift, mine['left']!.guideShift), (60, 30));
+      expect(mine['changed']!.password, 'new');
+      expect((await other.read('playlist/unsent'))!['data']['guideShift'], 60);
+      expect((await other.read('playlist/changed'))!['data']['password'], 'new');
+      await sync.signOut();
+      other.close();
+    });
+
+    test('a combined playlist joins the lists as they are here, whichever came last', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'both@example.com', 'correct horse');
+      final at = _ago(const Duration(minutes: 5));
+      const free = Playlist(id: 'y1', name: 'Free', type: PlaylistType.m3u, url: 'http://lists.test/free.m3u');
+      final both = Playlist.combine(id: 'c', name: 'Both', members: ['x1', 'y1']);
+      await other.put([
+        await other.item('playlist/y1', {'at': at, 'data': free.toJson()}),
+      ]);
+      await other.put([
+        await other.item('playlist/c', {'at': at, 'data': both.toJson()}),
+      ]);
+      await other.put([
+        await other.item('playlist/x1', {'at': at, 'data': _provider.toJson()}),
+      ]);
+      // The same provider account is here already, under an id of its own
+      final store = PlaylistStore.instance;
+      await store.add(_provider.copyWith(id: 'old'));
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'both@example.com', password: 'correct horse');
+      Future<Playlist> here() async => (await store.load()).firstWhere((p) => p.id == 'c');
+      expect((await here()).members, ['old', 'y1']);
+
+      // One saved before by its id elsewhere is put right, and the account keeps its own
+      await sync.closeForTests();
+      await store.update((await here()).copyWith(members: ['x1', 'y1']));
+      await sync.start();
+      await sync.syncNow();
+      expect((await here()).members, ['old', 'y1']);
+      await sync.syncNow();
+      expect((await other.read('playlist/c'))!['at'], at, reason: 'nothing to send');
+      await sync.signOut();
+      other.close();
+    });
+
+    test('a profile changed here after it was deleted elsewhere comes back with its library', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'back@example.com', 'correct horse');
+      final at = _ago(const Duration(minutes: 5));
+      Map<String, dynamic> profiles({bool deleted = false}) => {
+        'profiles': [
+          {'id': 'main', 'name': 'Fay', 'at': at},
+          {'id': 'kid', 'name': 'Leo', 'kids': true, 'at': deleted ? at + 1000 : at, if (deleted) 'deleted': true},
+        ],
+      };
+      await other.put([
+        await other.item('playlist/x1', {'at': at, 'data': _provider.toJson()}),
+        await other.item('profiles', {'data': profiles()}),
+        await other.item('library/x1@kid', {
+          'data': {
+            'favorites': [_movie.toJson()],
+            'favAt': {_movie.key: at},
+          },
+        }),
+      ]);
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'back@example.com', password: 'correct horse');
+      await sync.closeForTests();
+      // While this device is off, another deletes Leo with his library; here he is renamed later
+      await other.put([
+        await other.item('profiles', {'data': profiles(deleted: true)}),
+        RemoteItem(await other.keys.itemId('library/x1@kid'), null),
+      ]);
+      final store = ProfileStore.instance;
+      await store.update(store.profiles.firstWhere((p) => p.id == 'kid').copyWith(name: 'Leo 2'));
+      await sync.start();
+      await sync.syncNow();
+      expect(store.profiles.map((p) => p.name), ['Fay', 'Leo 2']);
+      final back = (await other.read('library/x1@kid'))!['data'] as Map<String, dynamic>;
+      expect(Library.fromJson(back).isFavorite(_movie), isTrue);
+      await sync.signOut();
+      other.close();
+    });
+
     test('without secure storage no account is made; one made and not kept gives its recovery key', () async {
       if (server == null) return markTestSkipped('no sync server');
       final sync = SyncService.instance;
@@ -915,6 +1095,29 @@ void main() {
         final lib = await other.read('library/w1');
         return lib != null && (lib['data']['history'] as List).isNotEmpty;
       });
+      await sync.signOut();
+      other.close();
+    });
+
+    test('leaving the app sends a change made just before', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final wait = SyncService.delay;
+      SyncService.delay = const Duration(hours: 1);
+      addTearDown(() => SyncService.delay = wait);
+      final other = await _OtherDevice.create(url, 'leave@example.com', 'correct horse');
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'leave@example.com', password: 'correct horse');
+      await PlaylistStore.instance.add(_provider);
+      final binding = TestWidgetsFlutterBinding.instance;
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        binding.handleAppLifecycleStateChanged(s);
+      }
+      addTearDown(() {
+        for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+          binding.handleAppLifecycleStateChanged(s);
+        }
+      });
+      await eventually(() async => await other.read('playlist/x1') != null);
       await sync.signOut();
       other.close();
     });
