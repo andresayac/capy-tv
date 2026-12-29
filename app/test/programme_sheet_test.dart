@@ -24,13 +24,7 @@ class _Quiet implements RecordingKeepAlive {
   Future<void> hide() async {}
 
   @override
-  Future<void> wakeAt(
-    DateTime? at, {
-    required String title,
-    required String text,
-    required String channelName,
-    String closedText = '',
-  }) async {}
+  Future<void> wakeAt(List<RecordingWake> ahead, {required String channelName, String closedText = ''}) async {}
 
   @override
   void listen({

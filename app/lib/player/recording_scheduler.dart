@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -514,20 +515,24 @@ class RecordingScheduler with WidgetsBindingObserver {
       for (final r in store.items)
         if (_running.containsKey(r.id) || (r.pending && !now.isBefore(r.from) && now.isBefore(r.to))) r,
     ];
-    final next = store.items.where((r) => r.state == ScheduleState.scheduled && now.isBefore(r.from)).firstOrNull;
+    // By when each begins, not by when its programme does, as the list goes: each has its own margin
+    final ahead = store.items.where((r) => r.state == ScheduleState.scheduled && now.isBefore(r.from)).toList()
+      ..sort((a, b) => a.from.compareTo(b.from));
+    final next = ahead.firstOrNull;
 
     // Set first: whether the platform keeps the app running until then depends on it
-    final wake = next == null ? null : (at: next.from, title: l.recordingChannel(next.channel.title), text: next.title);
-    final wakes = wake == null ? null : '${wake.at.millisecondsSinceEpoch}\n${wake.title}\n${wake.text}';
+    final all = [
+      for (final r in ahead) (from: r.from, to: r.to, title: l.recordingChannel(r.channel.title), text: r.title),
+    ];
+    final wakes = all.isEmpty
+        ? null
+        : [
+            for (final w in all)
+              '${w.from.millisecondsSinceEpoch} ${w.to.millisecondsSinceEpoch}\n${w.title}\n${w.text}',
+          ].join('\n');
     if (wakes != _wakes) {
       _wakes = wakes;
-      await _keepAlive.wakeAt(
-        wake?.at,
-        title: wake?.title ?? '',
-        text: wake?.text ?? '',
-        channelName: l.recordings,
-        closedText: l.recordingAppClosedNote,
-      );
+      await _keepAlive.wakeAt(all, channelName: l.recordings, closedText: l.recordingAppClosedNote);
     }
 
     final ({String title, String text, bool waiting})? say;
@@ -621,6 +626,9 @@ class RecordingScheduler with WidgetsBindingObserver {
   }
 }
 
+/// A recording still to come, for the wake-ups: from when to when it records, and what to say then.
+typedef RecordingWake = ({DateTime from, DateTime to, String title, String text});
+
 /// What keeps the app running while recordings are scheduled or under way. On Android a foreground
 /// service (RecordingService.kt) with a notification saying so: without it Android stops or freezes
 /// an app in the background. Waiting for one, an exact alarm wakes the app at its time and starts
@@ -705,25 +713,26 @@ class RecordingKeepAlive {
     }
   }
 
-  /// Wakes the app at [at] to start a recording, saying [title] and [text] from then; null: no
-  /// wake-up. [closedText] says to open the app, where the wake-up finds that Android ended it
-  /// meanwhile (or the device started again): nothing can record without it.
-  Future<void> wakeAt(
-    DateTime? at, {
-    required String title,
-    required String text,
-    required String channelName,
-    String closedText = '',
-  }) async {
-    if (isWindows) wakeSystemAt(at);
+  /// Wakes the app for the first of [ahead], the recordings still to come by when they begin,
+  /// saying its title and text from then; none: no wake-up. Android keeps them all: the device
+  /// may start again once the first is over, or not let it record, and the next is to wake the app
+  /// all the same. [closedText] says to open the app, where the wake-up finds that Android ended it
+  /// meanwhile (or the device started again) and does not let it record without it.
+  Future<void> wakeAt(List<RecordingWake> ahead, {required String channelName, String closedText = ''}) async {
+    final first = ahead.firstOrNull;
+    if (isWindows) wakeSystemAt(first?.from);
     if (!isAndroid) return;
     try {
       await _channel.invokeMethod('wakeAt', {
-        'at': at?.millisecondsSinceEpoch,
-        'title': title,
-        'text': text,
+        'at': first?.from.millisecondsSinceEpoch,
+        'title': first?.title ?? '',
+        'text': first?.text ?? '',
         'channel': channelName,
         'closed': closedText,
+        'ahead': jsonEncode([
+          for (final w in ahead)
+            {'at': w.from.millisecondsSinceEpoch, 'end': w.to.millisecondsSinceEpoch, 'title': w.title, 'text': w.text},
+        ]),
       });
     } on PlatformException catch (e) {
       debugPrint('recording keep-alive: $e');

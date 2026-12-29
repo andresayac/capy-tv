@@ -52,6 +52,7 @@ class _FakeKeepAlive implements RecordingKeepAlive {
   final said = <String?>[];
   final waiting = <bool>[];
   final wakes = <DateTime?>[];
+  var ahead = const <RecordingWake>[]; // all it was last told of
   var allowed = true; // Android lets it start
   late void Function() woken, stopped;
 
@@ -74,13 +75,10 @@ class _FakeKeepAlive implements RecordingKeepAlive {
   Future<void> hide() async => said.add(null);
 
   @override
-  Future<void> wakeAt(
-    DateTime? at, {
-    required String title,
-    required String text,
-    required String channelName,
-    String closedText = '',
-  }) async => wakes.add(at);
+  Future<void> wakeAt(List<RecordingWake> ahead, {required String channelName, String closedText = ''}) async {
+    this.ahead = ahead;
+    wakes.add(ahead.firstOrNull?.from);
+  }
 
   @override
   void listen({
@@ -222,6 +220,44 @@ void main() {
     expect(only().state, ScheduleState.done);
     expect(File(only().file!).lengthSync(), 3);
     expect(keepAlive.said.last, isNull, reason: 'nothing left to keep the app running for');
+    await s.close();
+  });
+
+  test('the wake-up is for the one that begins first, and tells of all those after it', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final s = scheduler();
+    // The margin changed between the two: the later programme is to begin first
+    await prefs.setInt('recordEarly', 0);
+    await s.schedule(
+      playlistId: 'p1',
+      channel: _a,
+      title: 'Film',
+      start: DateTime(2026, 11, 7, 21),
+      end: DateTime(2026, 11, 7, 22),
+    );
+    await prefs.setInt('recordEarly', 5);
+    await s.schedule(
+      playlistId: 'p1',
+      channel: _b,
+      title: 'Match',
+      start: DateTime(2026, 11, 7, 21, 2),
+      end: DateTime(2026, 11, 7, 23),
+    );
+    expect(keepAlive.wakes.last, DateTime(2026, 11, 7, 20, 57));
+    // Android arms the next by itself, when the device was off through one or refused to record it
+    expect(keepAlive.ahead, [
+      (
+        from: DateTime(2026, 11, 7, 20, 57),
+        to: DateTime(2026, 11, 7, 23, 2),
+        title: 'Recording Channel B',
+        text: 'Match',
+      ),
+      (from: DateTime(2026, 11, 7, 21), to: DateTime(2026, 11, 7, 22, 2), title: 'Recording Channel A', text: 'Film'),
+    ]);
+    now = DateTime(2026, 11, 7, 20, 57);
+    await s.check();
+    expect(recorders.single.url, 'http://host/live/u/p/8.ts');
+    expect([for (final w in keepAlive.ahead) w.text], ['Film']);
     await s.close();
   });
 

@@ -22,6 +22,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONException
 
 /**
  * Keeps the app running while recordings scheduled from the guide are under way
@@ -37,6 +39,8 @@ import io.flutter.plugin.common.MethodChannel
  * Android from closing the app to free memory. A wake-up that finds the app ended (Android closed
  * it, or the device started again) records all the same: this service starts a Flutter engine with
  * no screen that runs the app's scheduler ([recordWithoutApp]), until the app opens and takes over.
+ * Where Android does not let that one go on, a notice says to open the app, and the wake-up for the
+ * recording after it is set all the same: those still to come are kept here ([Ahead]).
  */
 class RecordingService : Service() {
     companion object {
@@ -46,6 +50,7 @@ class RecordingService : Service() {
         private var channelName = "Recordings"
         private var pausedTitle = ""
         private var pausedText = ""
+        private var closedText = "" // says to open the app, where nothing can record without it
         private var awake = true // the processor kept awake: something records, or nothing wakes the app
         private var recording = false // something records now (not only waits): the Wi-Fi kept awake too
         private var running: RecordingService? = null
@@ -106,6 +111,7 @@ class RecordingService : Service() {
                             call.argument<String>("text") ?: "",
                             call.argument<String>("channel") ?: "Recordings",
                             call.argument<String>("closed") ?: "",
+                            call.argument<String>("ahead") ?: "[]",
                         ),
                     )
                     "takeOver" -> takeOver(result)
@@ -259,12 +265,25 @@ class RecordingService : Service() {
 
         /**
          * Wakes the app at [at] (ms since 1970) to start a recording, saying [title] and [text] from
-         * then; null: no wake-up. A wake-up that finds the app ended meanwhile says [closed] instead,
-         * opening the app. Kept, to be set again once the device starts anew ([rearm]). False when
-         * this device lets no app wake it at an exact time.
+         * then; null: no wake-up. A wake-up that finds the app ended meanwhile, and cannot record
+         * without it, says [closed] instead, opening the app. Kept, with all those still to come
+         * ([ahead], as JSON), to be set again once the device starts anew ([rearm]). False when this
+         * device lets no app wake it at an exact time.
          */
-        fun wakeAt(context: Context, at: Long?, title: String, text: String, channelName: String, closed: String): Boolean {
-            remember(context, at, title, text, channelName, closed)
+        fun wakeAt(
+            context: Context,
+            at: Long?,
+            title: String,
+            text: String,
+            channelName: String,
+            closed: String,
+            ahead: String,
+        ): Boolean {
+            remember(context, at, title, text, channelName, closed, ahead)
+            return arm(context, at, title, text, channelName, closed)
+        }
+
+        private fun arm(context: Context, at: Long?, title: String, text: String, channelName: String, closed: String): Boolean {
             val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val wake = PendingIntent.getBroadcast(
                 context,
@@ -294,10 +313,13 @@ class RecordingService : Service() {
             }
         }
 
-        /** The wake-up came: the service from now on, and the app told. */
+        /**
+         * The wake-up came: the service from now on, and the app told. What is kept of those to come
+         * stays until the app's scheduler says it anew.
+         */
         fun woken(context: Context, title: String, text: String, channelName: String, closed: String) {
             armed = false
-            forget(context)
+            closedText = closed
             val tell = listener
             if (tell == null) {
                 // Android ended the app meanwhile (or the device started again): an engine with no
@@ -305,10 +327,15 @@ class RecordingService : Service() {
                 // a notice says to open the app, which records what is still on
                 if (!recordWithoutApp(context)) {
                     tellClosed(context, title, closed, channelName)
+                    armNext(context)
                     return
                 }
                 lock(context).acquire(60_000L)
-                show(context, title, text, channelName, false, pausedTitle, pausedText)
+                if (!show(context, title, text, channelName, false, pausedTitle, pausedText)) {
+                    endHeadless()
+                    tellClosed(context, title, closed, channelName)
+                    armNext(context)
+                }
                 return
             }
             // Till the service holds it: starting the recording takes the app a moment
@@ -327,25 +354,73 @@ class RecordingService : Service() {
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(CLOSED)
         }
 
-        /** The device started again, and Android forgot the wake-up: set again as it was kept. */
+        /**
+         * The device started again, and Android forgot the wake-up: set again for the first one kept
+         * that is not over. Those that are were missed, as the app's scheduler marks them.
+         */
         fun rearm(context: Context) {
-            val kept = context.getSharedPreferences(KEPT, Context.MODE_PRIVATE)
-            val at = kept.getLong("at", 0L)
-            if (at == 0L) return
-            val title = kept.getString("title", "") ?: ""
-            val text = kept.getString("text", "") ?: ""
-            val channel = kept.getString("channel", "Recordings") ?: "Recordings"
-            val closed = kept.getString("closed", "") ?: ""
             val now = System.currentTimeMillis()
+            val next = ahead(context).firstOrNull { it.end > now } ?: return forget(context)
+            val (channel, closed) = words(context)
             when {
-                at > now -> wakeAt(context, at, title, text, channel, closed)
-                // Its time came while the device was off: it may still be on
-                now - at < 3 * 60 * 60 * 1000L -> woken(context, title, text, channel, closed)
-                else -> forget(context)
+                next.at > now -> arm(context, next.at, next.title, next.text, channel, closed)
+                // Its time came while the device was off, and it is still on. Android 15 lets no
+                // dataSync service start because the device did, but one an exact alarm starts
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
+                    arm(context, now + 60_000L, next.title, next.text, channel, closed)
+                else -> woken(context, next.title, next.text, channel, closed)
             }
         }
 
-        private fun remember(context: Context, at: Long?, title: String, text: String, channelName: String, closed: String) {
+        /**
+         * The recording due now cannot be made without the app, and the engine with no screen ends,
+         * maybe before its scheduler said which comes next: the wake-up for that one is set here.
+         */
+        private fun armNext(context: Context) {
+            val now = System.currentTimeMillis()
+            val next = ahead(context).firstOrNull { it.at > now } ?: return forget(context)
+            val (channel, closed) = words(context)
+            arm(context, next.at, next.title, next.text, channel, closed)
+        }
+
+        /** A recording still to come, as kept: from when to when, and what to say as it starts. */
+        private class Ahead(val at: Long, val end: Long, val title: String, val text: String)
+
+        /** Those kept by [remember], by when they begin. */
+        private fun ahead(context: Context): List<Ahead> {
+            val kept = context.getSharedPreferences(KEPT, Context.MODE_PRIVATE)
+            val list = kept.getString("ahead", null)
+            if (list != null) {
+                try {
+                    val all = JSONArray(list)
+                    return (0 until all.length()).map { all.getJSONObject(it) }
+                        .map { Ahead(it.getLong("at"), it.getLong("end"), it.getString("title"), it.getString("text")) }
+                        .sortedBy { it.at }
+                } catch (e: JSONException) {
+                    Log.w(TAG, "wake-ups kept unreadable", e)
+                }
+            }
+            // Kept by a version before the list: the next one alone, its end not known
+            val at = kept.getLong("at", 0L)
+            if (at == 0L) return emptyList()
+            return listOf(Ahead(at, at + 3 * 60 * 60 * 1000L, kept.getString("title", "") ?: "", kept.getString("text", "") ?: ""))
+        }
+
+        /** The notification channel's name and what says to open the app, as kept. */
+        private fun words(context: Context): Pair<String, String> {
+            val kept = context.getSharedPreferences(KEPT, Context.MODE_PRIVATE)
+            return Pair(kept.getString("channel", "Recordings") ?: "Recordings", kept.getString("closed", "") ?: "")
+        }
+
+        private fun remember(
+            context: Context,
+            at: Long?,
+            title: String,
+            text: String,
+            channelName: String,
+            closed: String,
+            ahead: String,
+        ) {
             if (at == null) return forget(context)
             context.getSharedPreferences(KEPT, Context.MODE_PRIVATE).edit()
                 .putLong("at", at)
@@ -353,6 +428,7 @@ class RecordingService : Service() {
                 .putString("text", text)
                 .putString("channel", channelName)
                 .putString("closed", closed)
+                .putString("ahead", ahead)
                 .apply()
         }
 
@@ -473,6 +549,11 @@ class RecordingService : Service() {
 
     /** The app cannot go on in the background: it says so, and goes on once opened. */
     private fun cutShort() {
+        if (alone) {
+            // Refused as it began, before the scheduler of the engine with no screen said its words
+            if (pausedTitle.isEmpty()) tellClosed(this, title, closedText, channelName)
+            armNext(this)
+        }
         if (pausedTitle.isNotEmpty()) {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(
                 PAUSED,
