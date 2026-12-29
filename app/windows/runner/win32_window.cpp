@@ -151,7 +151,8 @@ bool Win32Window::Create(const std::wstring& title,
 
 bool Win32Window::Show() {
   // Maximized or minimized when the shortcut that opened it says so;
-  // otherwise as always
+  // otherwise as always, or maximized as the app has just made it (it was left
+  // so): SW_SHOWNORMAL would undo that
   switch (show_command_) {
     case SW_SHOWMAXIMIZED:
     case SW_SHOWMINIMIZED:
@@ -159,7 +160,9 @@ bool Win32Window::Show() {
     case SW_MINIMIZE:
       return ShowWindow(window_handle_, show_command_);
     default:
-      return ShowWindow(window_handle_, SW_SHOWNORMAL);
+      return ShowWindow(window_handle_, IsZoomed(window_handle_)
+                                            ? SW_SHOWMAXIMIZED
+                                            : SW_SHOWNORMAL);
   }
 }
 

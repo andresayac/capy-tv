@@ -144,6 +144,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   final _focus = FocusNode(debugLabel: 'player', skipTraversal: true);
   final _playFocus = FocusNode(debugLabel: 'play');
   bool _visible = true, _panelOpen = false, _fullscreen = false;
+  bool _foundFullscreen = false; // already so as this opened (a Mac's green button): left so
   Timer? _hide;
   // The last tap on the picture, which a second one soon after and near it makes a double tap;
   // and a click's play or pause, once it is clear that none comes (see _tapPicture)
@@ -389,7 +390,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     Pip.onPlayPause = _togglePlay;
     Pip.onClosed = _onPipClosed;
     Pip.active.addListener(_onPip);
-    _fullscreen = DesktopWindow.instance.fullScreen.value;
+    _fullscreen = _foundFullscreen = DesktopWindow.instance.fullScreen.value;
     DesktopWindow.instance.fullScreen.addListener(_followFullscreen);
     _lifecycle = AppLifecycleListener(onStateChange: _onAppState);
     Pip.supported().then((on) => mounted && on ? setState(() => _pip = true) : null);
@@ -794,7 +795,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _retryFocus.dispose();
     _wakeFocus.dispose();
     sayStopped(this);
-    final fullscreen = _fullscreen;
+    final fullscreen = _fullscreen && !_foundFullscreen;
     unawaited(() async {
       if (Pip.desktop || isWeb) await Pip.leave();
       if (fullscreen) await DesktopWindow.instance.setFullScreen(false);
@@ -866,6 +867,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _followFullscreen() {
     final on = DesktopWindow.instance.fullScreen.value;
+    if (!on) _foundFullscreen = false;
     if (mounted && on != _fullscreen) setState(() => _fullscreen = on);
   }
 

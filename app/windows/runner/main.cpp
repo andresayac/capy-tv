@@ -20,7 +20,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CreateMutexW(nullptr, TRUE, L"Local\\CapyTV.SingleInstance");
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
     if (HWND running = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Capy TV")) {
-      ::ShowWindow(running, SW_RESTORE);
+      // Only when minimized: SW_RESTORE takes a maximized window, or one in full
+      // screen, back to its normal size too
+      if (::IsIconic(running)) ::ShowWindow(running, SW_RESTORE);
       ::SetForegroundWindow(running);
     }
     return EXIT_SUCCESS;
