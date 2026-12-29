@@ -83,6 +83,11 @@ class MainActivity : FlutterActivity() {
 
     private var pip: MethodChannel? = null
 
+    // What this activity gave the services to tell it things: as it goes, it lets go of them only
+    // while they are still its own. Android may destroy it after a new one has opened
+    private var onRecording: ((String) -> Unit)? = null
+    private var onPlayback: ((String, Long?) -> Unit)? = null
+
     // What the player said last: whether leaving the app goes on in a small window (it is
     // playing), the picture's shape, and whether the window's button pauses or plays
     private var pipAuto = false
@@ -128,7 +133,8 @@ class MainActivity : FlutterActivity() {
             }
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "iptv_player/media").also { media ->
-            PlaybackService.listener = { action, at -> media.invokeMethod(action, at) }
+            onPlayback = { action, at -> media.invokeMethod(action, at) }
+            PlaybackService.listener = onPlayback
             media.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "show" -> {
@@ -184,7 +190,8 @@ class MainActivity : FlutterActivity() {
             ::askNotifications,
             ::askBattery,
         ).also { recording ->
-            RecordingService.listener = { event -> recording.invokeMethod(event, null) }
+            onRecording = { event -> recording.invokeMethod(event, null) }
+            RecordingService.listener = onRecording
             RecordingService.opened(applicationContext)
         }
         pip = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "iptv_player/pip").apply {
@@ -233,11 +240,13 @@ class MainActivity : FlutterActivity() {
         unregisterReceiver(pipButton)
         audioGuard?.hold(false)
         // What records is the app's own code, which ends with it (swiped from the recent apps)
-        RecordingService.listener = null
-        if (RecordingService.busy) RecordingService.end(applicationContext)
+        if (RecordingService.listener === onRecording) {
+            RecordingService.listener = null
+            if (RecordingService.busy) RecordingService.end(applicationContext)
+        }
         // Gone while the sound went on in the background (swiped from the recent apps): nothing
         // could control it any more, so it ends with the app
-        if (PlaybackService.active) {
+        if (PlaybackService.active && PlaybackService.listener === onPlayback) {
             PlaybackService.listener = null
             PlaybackService.hide(this)
             android.os.Process.killProcess(android.os.Process.myPid())

@@ -43,9 +43,12 @@
              Keystore key of the passwords, and the lists with them. Sync and the companion page move
              them whole -->
         <!-- IPTV streams, guides and logos are very often plain http:// -->
+        <!-- Back as before Android 16, whose own way closes the app on its first screen without asking
+             it (MainActivity.popSystemNavigator), and a recording or a cast under way with it -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:enableOnBackInvokedCallback="false"
             android:launchMode="singleTop"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
