@@ -537,10 +537,10 @@ void main() {
       await sync.signIn(server: proxy.url, email: 'cast-clock@example.com', password: 'correct horse');
       final devices = await sync.devices();
       final me = devices.firstWhere((d) => d.current).id, them = devices.firstWhere((d) => !d.current).id;
-      Future<RemoteItem> request(int at, String nonce) => other.item('cast/$me', {
+      Future<RemoteItem> request(int at, String? nonce) => other.item('cast/$me', {
         'v': 'cast-1',
         'at': at,
-        'nonce': nonce,
+        'nonce': ?nonce,
         'data': {'playlist': 'x1', 'ref': _movie.toJson(), 'position': 0, 'from': 'Phone'},
       });
       castRequest.value = null;
@@ -552,6 +552,9 @@ void main() {
       // Home looks at its age again before playing it, by this device's clock
       final age = DateTime.now().difference(castRequest.value!.at);
       expect(age.inSeconds, inInclusiveRange(50, 80));
+      castRequest.value = null;
+      await other.put([await request(_ago(Duration.zero), null)]);
+      await eventually(() async => castRequest.value != null); // an older app's, in its own time
 
       await sync.cast(to: them, playlistId: 'x1', ref: _episode);
       final first = (await other.read('cast/$them'))!;
@@ -676,7 +679,8 @@ void main() {
       final other = await _OtherDevice.create(url, 'both@example.com', 'correct horse');
       final at = _ago(const Duration(minutes: 5));
       const free = Playlist(id: 'y1', name: 'Free', type: PlaylistType.m3u, url: 'http://lists.test/free.m3u');
-      final both = Playlist.combine(id: 'c', name: 'Both', members: ['x1', 'y1']);
+      // The empty places are of lists taken out of it: ids saved in favorites count them
+      final both = Playlist.combine(id: 'c', name: 'Both', members: ['', '', 'x1', 'y1']);
       await other.put([
         await other.item('playlist/y1', {'at': at, 'data': free.toJson()}),
       ]);
@@ -692,14 +696,14 @@ void main() {
       final sync = SyncService.instance;
       await sync.signIn(server: url, email: 'both@example.com', password: 'correct horse');
       Future<Playlist> here() async => (await store.load()).firstWhere((p) => p.id == 'c');
-      expect((await here()).members, ['old', 'y1']);
+      expect((await here()).members, ['', '', 'old', 'y1']);
 
       // One saved before by its id elsewhere is put right, and the account keeps its own
       await sync.closeForTests();
-      await store.update((await here()).copyWith(members: ['x1', 'y1']));
+      await store.update((await here()).copyWith(members: ['', '', 'x1', 'y1']));
       await sync.start();
       await sync.syncNow();
-      expect((await here()).members, ['old', 'y1']);
+      expect((await here()).members, ['', '', 'old', 'y1']);
       await sync.syncNow();
       expect((await other.read('playlist/c'))!['at'], at, reason: 'nothing to send');
       await sync.signOut();

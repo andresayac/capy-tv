@@ -351,7 +351,11 @@ class SyncService extends ChangeNotifier {
     // An older app sends no nonce: its time tells it apart. Only from the last one, not whether it
     // is later: after one from a device whose clock is ahead, the others' would all seem older
     final nonce = e['nonce'] ?? at;
-    final age = Duration(milliseconds: max(0, client.now - at));
+    // Nor is its time the server's, but its own device's: good by either clock, as the server's may
+    // be the one that is wrong
+    final own = DateTime.now().millisecondsSinceEpoch;
+    final now = e['nonce'] == null ? min(own, client.now) : client.now;
+    final age = Duration(milliseconds: max(0, now - at));
     if (nonce == _lastCast || age > castFor) return;
     final me = await _thisDevice();
     if (me == null || e['key'] != 'cast/${me.id}') return;
@@ -803,11 +807,11 @@ class SyncService extends ChangeNotifier {
   Future<void> _mendMembers() async {
     final list = await PlaylistStore.instance.load();
     for (final p in list) {
-      // Each once: it may have been added again by hand, as it was not seen in it
-      final members = {
+      // Every place stays, the empty ones too: ids saved in favorites and history carry them
+      final members = [
         for (final m in p.members)
           list.any((x) => x.id == m) ? m : list.where((x) => _syncId(x) == m).firstOrNull?.id ?? m,
-      }.toList();
+      ];
       if (!listEquals(members, p.members)) await PlaylistStore.instance.update(p.copyWith(members: members));
     }
   }
