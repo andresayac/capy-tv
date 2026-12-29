@@ -500,7 +500,14 @@ await section(async () => {
     console.log = quiet;
   };
   client.aiModel = async () => null;
+  // Played just before the app was closed: noted as played only while it is open
+  let played = 0;
+  castRequest.listen(() => played++);
+  account.items['cast/tv'] = { rev: ++account.rev, payload: { v: 'cast-1', key: 'cast/tv', at: Date.now(), nonce: 'once', data: { playlist: 'abc', ref: { kind: 'live', id: '1', title: 'News' }, position: 0, from: 'Phone' } } };
+  await run();
+  sync.castLast = null;
   await start();
+  check('a request played before is not played again with it', played, 1);
   check('at the next start it is, still damaged', [account.asked, sync.state.unread, names().includes('Odd')], [oddRev - 1, oddRev - 1, false]);
   broken = false;
   await start();

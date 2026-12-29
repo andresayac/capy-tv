@@ -663,7 +663,8 @@ class SyncService extends Notifier {
         const envelope = keys.open(item.id, item.payload) as Json;
         const key = envelope.key;
         if (typeof key !== 'string' || keys.itemId(key) !== item.id) continue;
-        if (envelope.v === CAST_VERSION) casts.push(envelope);
+        // Not one it had come past, among those asked for once more: it may have been played already
+        if (envelope.v === CAST_VERSION && !(item.rev && item.rev <= this.state.rev)) casts.push(envelope);
         if (envelope.v !== VERSION) continue;
         if (key === PROFILES_KEY) profiles = envelope.data as Json;
         else (key.indexOf('playlist/') === 0 ? playlists : libraries).push(envelope);
