@@ -71,10 +71,11 @@ export function updatePlaylist(p: Playlist): void {
 /** Logs in and shows the playlist's Home. Throws (a SourceException) when it does not open. */
 export async function openPlaylist(p: Playlist, update?: PlaylistUpdate): Promise<void> {
   const source = await openSource(p, settings.liveFormat, !!update);
-  source.hideAdult = !showsAdult(profileStore.current);
-  source.kidsOnly = !!profileStore.current.kids;
   // No answer from the panel with its lists on the TV: those open, as when they cannot be updated
   const account = source instanceof XtreamSource ? await source.loginOrSaved() : undefined;
+  // Only now: sync may have changed the profile while the panel answered
+  source.hideAdult = !showsAdult(profileStore.current);
+  source.kidsOnly = !!profileStore.current.kids;
   const s = startSession(p, source, account);
   warnExpiry(p, account);
   // Quietly, the catalog's best posters for the screens outside a playlist; only without adult content
@@ -170,9 +171,10 @@ function HomeScreen({ source }: { source: ContentSource }) {
     const profile = profileStore.current.id;
     let closing = false; // opening it again tells the store's listeners, this one still among them
     return profileStore.listen(() => {
-      if (closing || savingProfile) return;
+      if (closing) return;
       const p = profileStore.profiles.filter((x) => x.id === profile)[0];
       if (!p) return popToRoot();
+      if (savingProfile) return;
       if (source.kidsOnly === !!p.kids && source.hideAdult === !showsAdult(p)) return;
       closing = true;
       reopenAsChanged(p);

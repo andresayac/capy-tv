@@ -1171,6 +1171,18 @@ await syncNow();
 await until('the one sent', async () => { const l = await lab(); return /\/102\./.test(l.url) && l.state === 'PLAYING'; });
 await wait(2500);
 check('sent while a card waits for the provider, it plays, and it alone', (await players()) === 1 && (await lab()).opens === beforeBoth.opens + 1, says(await players(), (await lab()).opens, beforeBoth.opens));
+// Something else sent while the first still waits for the provider: the last one plays, and it alone
+infoDelay = 3000;
+const beforeTwo = await lab();
+sendHere('tv1', episodeSent(3), 0);
+await syncNow();
+await until('the player to close', async () => !(await inPlayer()));
+await wait(500);
+sendHere('tv1', { kind: 'live', id: '1001', title: 'Channel 1' }, 0);
+await syncNow();
+await until('the channel', async () => { const l = await lab(); return /1001/.test(l.url) && l.state === 'PLAYING'; });
+await wait(3500);
+check('sent while something sent before waits for the provider, the last one plays, and it alone', (await players()) === 1 && (await lab()).opens === beforeTwo.opens + 1 && /1001/.test((await lab()).url), says(await players(), (await lab()).opens, beforeTwo.opens, (await lab()).url));
 infoDelay = 0;
 await page.keyboard.press('Escape');
 await until('the player to close', async () => !(await inPlayer()));
@@ -1324,6 +1336,16 @@ check('the bar stays where it was', Math.abs((await shownAt()) - paused.pos) < 1
 await press('Enter');
 await until('it to play on', async () => { const l = await lab(); return l.opens === paused.opens + 1 && l.state === 'PLAYING' && l.inFlight === 0 && l.seeks.length > paused.seeks.length; }).catch(() => {});
 check('played on, it goes on from there', Math.abs((await lab()).seeks.at(-1) - paused.pos) < 1500 && (await lab()).state === 'PLAYING', says((await lab()).seeks, paused.pos));
+
+// Paused in its last seconds, when it drops as "completed"
+await setPos(DURATION - 15000);
+await wait(400);
+await page.keyboard.press('Pause');
+await until('the pause', async () => (await lab()).state === 'PAUSED');
+const nearEnd = await lab();
+await page.evaluate(() => window.__avplay.listener.onstreamcompleted());
+await wait(1500);
+check('paused near its end, one that "completes" does not start the next', (await lab()).opens === nearEnd.opens && (await lab()).url === nearEnd.url, says((await lab()).opens, nearEnd.opens, (await lab()).url));
 
 // The last episode ends with a side panel open
 await wake();

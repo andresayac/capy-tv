@@ -51,6 +51,7 @@ export interface PlayItem {
 }
 
 export function playQueue(items: PlayItem[], index = 0): Promise<void> {
+  waiting = 0; // a title still waited for would open its player over this one
   return push((done) => <PlayerScreen items={items} start={index} done={done} />, { clear: true }).then(() => {});
 }
 
@@ -97,8 +98,9 @@ export async function waitToPlay<T>(get: () => Promise<T>, sent = false): Promis
     }
     return sent || (activeLayer() === layer && (!tab || tab.offsetParent !== null));
   };
-  // Said when it takes a moment: with nothing on screen, OK looks like it did nothing
-  const slow = window.setTimeout(() => toast(t('connecting'), 2500), 300);
+  // Said when it takes a moment: with nothing on screen, OK looks like it did nothing. Not of what
+  // was sent: "Sent from" says it, and this would wait its turn behind it and show over the picture
+  const slow = window.setTimeout(() => !sent && waiting === mine && toast(t('connecting'), 2500), 300);
   try {
     const got = await get();
     return wanted() ? got : undefined;
@@ -659,6 +661,7 @@ class Playback extends Notifier {
   private onEnded(): void {
     if (!this.started) return this.fail(this.session);
     if (this.live) return this.recover(); // a live stream does not end: it dropped
+    if (this.paused) return this.recover(); // nor does a paused film: near its end, the next one would start with nobody watching
     // AVPlay may call a connection that closed mid-film "completed": a break, opened again where
     // it was, not the end (which would mark it seen and close the player). A length that was only
     // estimated (a .ts file) can be off: ending again at the same place is the end after all
