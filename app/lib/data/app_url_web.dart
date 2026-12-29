@@ -13,10 +13,13 @@
 //  1. ?imgproxy=<prefix> in the page's address, remembered in localStorage for the next visit, so
 //     one build serves both localhost and a tunnel:
 //         https://<tunnel>/?imgproxy=/i        (the proxy is forwarded too, same origin)
-//     The video one is worked out from it: `/i` → `/v`.
+//     The video one is worked out from it: `/i` → `/v`. Only this same server or this computer
+//     (see app_url_proxy.dart): a link must not send the films' addresses anywhere else.
 //  2. --dart-define=IMG_PROXY=<prefix> at build time.
 //  3. Nothing: the addresses are left alone, as on the native platforms.
 import 'dart:js_interop';
+
+import 'app_url_proxy.dart';
 
 @JS('localStorage.getItem')
 external JSString? _getItem(JSString key);
@@ -42,6 +45,7 @@ String? _asked() {
       _removeItem(_key.toJS);
       return '';
     }
+    if (!mayProxyThrough(value)) return null;
     _setItem(_key.toJS, value.toJS);
     return value;
   } on Object {
@@ -51,7 +55,11 @@ String? _asked() {
 
 String? _kept() {
   try {
-    return _getItem(_key.toJS)?.toDart;
+    final kept = _getItem(_key.toJS)?.toDart;
+    if (kept == null || kept.isEmpty || mayProxyThrough(kept)) return kept;
+    // Kept by a version that took any address: forgotten
+    _removeItem(_key.toJS);
+    return null;
   } on Object {
     return null;
   }
