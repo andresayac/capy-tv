@@ -70,7 +70,7 @@ from a minute before the guide's start to two minutes after its end, straight in
 the recordings, with no player; one on now starts at once. Each recording is a connection of its
 own, overlaps included (the provider decides how many it allows), except one of the channel the
 player is showing: that one records from what the player gets, through its relay, and goes back
-to a connection of its own if the player leaves the channel. What is kept is the playlist, the
+to a connection of its own if the player leaves the channel or gives it up after a cut. What is kept is the playlist, the
 channel and the times, never the stream's address, which carries the account: that is made again
 from the playlist when the recording starts. A stream that drops is asked for again at once after
 a good while streaming, else a little later each time (a provider answering with a short "not on
@@ -82,7 +82,8 @@ stopping the app meanwhile; waiting for one, an exact alarm wakes the app at its
 notification also shows what comes next). Past those six hours Android stops it: a notification
 says so, and recording goes on once the app is opened. Back on the app's first screen leaves it
 running, as Home does, while recordings are scheduled. If Android closed the app to free memory
-meanwhile, or the device started again, the wake-up records all the same: the service starts a
+meanwhile, or the device started again (one still on then begins a minute later on Android 15,
+which refuses it at once), the wake-up records all the same: the service starts a
 Flutter engine with no screen that runs the app's scheduler (`recordWhileClosed` in
 `app/lib/main.dart`), and as the app opens it takes over, going on in the same file. Swiped away
 while one records, the app stops it; one cut short so goes on in the same file when the app opens

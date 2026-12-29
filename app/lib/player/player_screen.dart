@@ -221,9 +221,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool get _wanted => !_failed && !_still;
   Timer? _stallCheck;
 
-  /// A recording scheduled of the channel that went its own way meanwhile comes back to it.
+  /// A recording scheduled of the channel that went its own way meanwhile comes back to it. Not
+  /// with another channel zapped to and not open yet: what comes is still the one before.
   @override
-  void _openingAgain() => _tapChannel();
+  void _openingAgain() {
+    if (_tap?.channelId == _item.ref?.id) _tapChannel();
+  }
 
   // This session's settings
   final _sleep = SleepTimer();

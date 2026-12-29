@@ -209,6 +209,28 @@ void main() {
       await _wait(t, const Duration(seconds: 3)); // what it notes of how the stream started
     });
 
+    testWidgets('is not offered the channel before as the one zapped to and not open yet', (t) async {
+      const other = LiveChannel(id: '10', name: 'Sports');
+      final fake = await _play(t, [
+        channel('http://x/live/9.ts'),
+        PlayItem(url: 'http://x/live/10.ts', title: 'Sports', ref: MediaRef.channel(other)),
+      ]);
+      // The picture froze: up to a moment before the channel is opened again
+      await _wait(t, const Duration(seconds: 11));
+      while (find.textContaining('econnecting').evaluate().isEmpty) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      await t.pump(const Duration(milliseconds: 800));
+      expect(fake.opened, hasLength(1));
+      await t.sendKeyEvent(LogicalKeyboardKey.channelUp);
+      await t.pump(const Duration(milliseconds: 250));
+      expect([for (final m in fake.opened) m.uri], ['http://x/live/9.ts', 'http://x/live/9.ts']);
+      expect(RecordingScheduler.instance.watched!.channelId, '9');
+      await _wait(t, const Duration(seconds: 3));
+      expect(fake.opened.last.uri, 'http://x/live/10.ts');
+      expect(RecordingScheduler.instance.watched!.channelId, '10');
+    });
+
     testWidgets('stays with the player through a cut, goes its own way once it gives up, and comes back on Retry', (
       t,
     ) async {
