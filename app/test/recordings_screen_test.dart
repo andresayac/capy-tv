@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/library.dart';
+import 'package:iptv_player/data/profiles.dart';
 import 'package:iptv_player/data/recordings.dart';
 import 'package:iptv_player/data/scheduled_recordings.dart';
 import 'package:iptv_player/l10n/app_localizations.dart';
@@ -109,5 +110,41 @@ void main() {
       await t.pump();
     }
     expect(store.items, isEmpty);
+  });
+
+  testWidgets('the main profile sees and cancels what a kids or a deleted profile scheduled, not another\'s', (
+    t,
+  ) async {
+    final profiles = ProfileStore.instance;
+    final now = DateTime.now();
+    await t.runAsync(() async {
+      await profiles.load();
+      final ana = await profiles.add('Ana'), gone = await profiles.add('Gone');
+      final kid = await profiles.add('Kid', kids: true);
+      for (final (i, (title, by)) in [('Hers', ana), ('Left', gone), ('Cartoon', kid)].indexed) {
+        await store.add(
+          playlistId: 'p1',
+          channel: _channel,
+          title: title,
+          start: now.add(Duration(hours: 2 + i)),
+          end: now.add(Duration(hours: 3 + i)),
+          profile: by.id,
+        );
+      }
+      await profiles.remove(gone.id);
+    });
+    await open(t);
+    expect(find.text('Hers'), findsNothing);
+    expect(find.text('Cartoon'), findsOneWidget);
+    expect(find.text('Left'), findsOneWidget);
+    await t.tap(find.text('Cancel').first); // by time: the one left
+    await t.pump();
+    await t.tap(find.widgetWithText(PrimaryButton, 'Cancel recording'));
+    await t.pump();
+    for (var i = 0; i < 3; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+    }
+    expect([for (final r in store.items) r.title], ['Hers', 'Cartoon']);
   });
 }

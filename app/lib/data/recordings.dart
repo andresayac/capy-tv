@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../platform.dart';
+import 'profiles.dart';
 
 /// A channel recorded from the player: the stream as it came in (mpv's stream-record), not
 /// converted, so recording costs next to nothing. One file per recording, named after the channel
@@ -114,17 +115,30 @@ abstract final class Recordings {
     await (await SharedPreferences.getInstance()).setString(_ownersKey, jsonEncode(owners));
   }
 
+  /// Whether [profile] sees in Recordings what [owner] recorded or scheduled: its own, and what no
+  /// profile is noted for. Kids have no Recordings, so what they record is there for every profile
+  /// that is not a kids one. What a profile since deleted left is for the main one alone, as it may
+  /// have been private; with the main one a kids profile, for all the others, or nobody would see
+  /// it and it would only take room.
+  static bool seenBy(String profile, String? owner) {
+    if (owner == null || owner == profile) return true;
+    final profiles = ProfileStore.instance.profiles;
+    bool isKids(String id) => profiles.any((p) => p.id == id && p.kids);
+    if (isKids(profile)) return false;
+    if (profiles.any((p) => p.id == owner)) return isKids(owner);
+    return profile == Profile.mainId || isKids(Profile.mainId);
+  }
+
   static final _name = RegExp(r'^(.*) (\d{4})-(\d\d)-(\d\d) (\d\d)\.(\d\d)\.(\d\d)\.ts$');
 
-  /// The recordings there are, the latest first: with [profile], those it made and those no
-  /// profile is noted for.
+  /// The recordings there are, the latest first: with [profile], those it sees (see [seenBy]).
   static Future<List<Recording>> list({String? profile}) async {
     final dirs = [await folder(), ?await _before()].where((d) => d.existsSync());
     final owners = profile == null ? const <String, String>{} : await _owners();
     final found = <Recording>[];
     for (final f in [for (final d in dirs) ...d.listSync().whereType<File>()]) {
       final name = f.path.split(pathSeparator).last;
-      if (owners[name] case final owner? when owner != profile) continue;
+      if (profile != null && !seenBy(profile, owners[name])) continue;
       final m = _name.firstMatch(name);
       final bytes = f.lengthSync();
       if (m == null || bytes == 0) continue;

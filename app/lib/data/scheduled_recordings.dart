@@ -88,8 +88,8 @@ class ScheduledRecording {
   final ScheduleState state;
   final String? file; // the recording's path, once it started
 
-  /// The profile that scheduled it: only that one sees it in Recordings. None for those from
-  /// before profiles were noted, which every profile sees.
+  /// The profile that scheduled it, for who sees it in Recordings (see Recordings.seenBy). None for
+  /// those from before profiles were noted, which every profile sees.
   final String? profile;
 
   /// Why it failed, was missed or recorded only in part (done, with one); while still to come, why

@@ -40,7 +40,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
   late final _scheduler = widget.scheduler ?? RecordingScheduler.instance;
   late Future<List<Recording>> _list = Recordings.list(profile: _profile);
 
-  /// Each profile sees the recordings it made, and those from before profiles were noted.
+  /// Whose Recordings these are: what it sees, scheduled or done, is for [Recordings.seenBy] to say.
   static String get _profile => ProfileStore.instance.current.id;
 
   @override
@@ -107,7 +107,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
           if (all == null) return const Center(child: CapyStatus(mood: CapyMood.loading));
           final scheduled = [
             for (final r in _scheduler.store.items)
-              if (r.profile == null || r.profile == _profile) r,
+              if (Recordings.seenBy(_profile, r.profile)) r,
           ];
           // One still being written has its row above, to stop it; listed here once it is done
           final writing = {

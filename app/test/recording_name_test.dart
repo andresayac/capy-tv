@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iptv_player/data/profiles.dart';
 import 'package:iptv_player/data/recordings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,6 +15,12 @@ void main() {
     Recordings.folderForTests = null;
     dir.deleteSync(recursive: true);
   });
+
+  Future<void> make(String title, String? owner) async =>
+      (await Recordings.newFile(title, now: DateTime(2026, 11, 11, 21, 5), owner: owner)).writeAsStringSync('x');
+  Future<Set<String>> titles({String? profile}) async => {
+    for (final r in await Recordings.list(profile: profile)) r.title,
+  };
 
   test('a very long title, or one with control characters, still makes a file', () async {
     final now = DateTime(2026, 11, 11, 21, 5);
@@ -32,18 +39,41 @@ void main() {
 
   test('each profile sees the recordings it made, and those from before profiles were noted', () async {
     SharedPreferences.setMockInitialValues({});
-    final now = DateTime(2026, 11, 11, 21, 5);
-    Future<void> make(String title, String? owner) async =>
-        (await Recordings.newFile(title, now: now, owner: owner)).writeAsStringSync('x');
-    await make('Mine', 'ana');
-    await make('Theirs', 'leo');
+    await ProfileStore.instance.load();
+    final ana = await ProfileStore.instance.add('Ana'), leo = await ProfileStore.instance.add('Leo');
+    await make('Mine', ana.id);
+    await make('Theirs', leo.id);
     await make('Old', null);
-    Future<Set<String>> titles({String? profile}) async => {
-      for (final r in await Recordings.list(profile: profile)) r.title,
-    };
-    expect(await titles(profile: 'ana'), {'Mine', 'Old'});
-    expect(await titles(profile: 'leo'), {'Theirs', 'Old'});
+    expect(await titles(profile: ana.id), {'Mine', 'Old'});
+    expect(await titles(profile: leo.id), {'Theirs', 'Old'});
+    expect(await titles(profile: Profile.mainId), {'Old'}, reason: 'theirs are theirs, for the main one too');
     expect(await titles(), {'Mine', 'Theirs', 'Old'}, reason: 'with no profile, the device has all');
+  });
+
+  test('what a kids profile recorded is for all but the kids; what a deleted one left, for the main one', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = ProfileStore.instance;
+    await store.load();
+    final ana = await store.add('Ana'), leo = await store.add('Leo'), gone = await store.add('Gone');
+    final kid = await store.add('Kid', kids: true), other = await store.add('Other kid', kids: true);
+    await make('Cartoon', kid.id);
+    await make('Match', leo.id);
+    await make('Film', gone.id);
+    for (final p in [Profile.mainId, ana.id]) {
+      expect(await titles(profile: p), {'Cartoon'});
+    }
+    expect(await titles(profile: other.id), isEmpty);
+
+    await store.remove(gone.id);
+    expect(await titles(profile: Profile.mainId), {'Cartoon', 'Film'});
+    expect(await titles(profile: ana.id), {'Cartoon'}, reason: 'it may have been private');
+    expect(await titles(profile: kid.id), {'Cartoon'});
+
+    // The main one made a kids profile has no Recordings: they are not left for nobody
+    await store.update(store.profiles.first.copyWith(kids: true));
+    expect(await titles(profile: ana.id), {'Cartoon', 'Film'});
+    expect(await titles(profile: leo.id), {'Cartoon', 'Match', 'Film'});
+    expect(await titles(profile: kid.id), {'Cartoon'});
   });
 
   test('a title of nothing a file name may have is named in the app language', () async {
