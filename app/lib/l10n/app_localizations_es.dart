@@ -199,6 +199,11 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String listPartsNotIn(String names) {
+    return '$names no respondió: sus títulos y canales faltan por ahora.';
+  }
+
+  @override
   String get errorBadAddress => 'Revisa la dirección del servidor: tal como está escrita no puede ser una.';
 
   @override

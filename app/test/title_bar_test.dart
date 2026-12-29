@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/catalog.dart';
+import 'package:iptv_player/data/combined.dart';
 import 'package:iptv_player/data/epg.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/playlists.dart';
@@ -244,6 +245,15 @@ void main() {
     for (final button in ['Minimize', 'Maximize', 'Close']) {
       expect(inBar(find.byTooltip(button)), findsOneWidget, reason: button);
     }
+  });
+
+  testWidgets('a combined list says which provider did not answer as it opens', (t) async {
+    final combined = CombinedSource([(name: 'Mine', source: FakeSource())], unopened: ['Other', 'Third']);
+    await t.pumpWidget(frame(HomeScreen(playlist: playlist, source: combined)));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Other, Third did not answer'), findsOneWidget);
+    await t.pumpWidget(frame(HomeScreen(key: UniqueKey(), playlist: playlist, source: FakeSource())));
+    await t.pumpAndSettle(const Duration(seconds: 1));
   });
 
   testWidgets('Ctrl+K goes to the search; what is typed shows in Home’s Search tab', (t) async {

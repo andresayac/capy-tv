@@ -26,7 +26,7 @@ typedef CombinedPart = ({String name, ContentSource source});
 /// their provider ("Provider A · Movies 4K"). A provider that cannot be reached leaves the others
 /// working.
 class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closable, ListHolder {
-  CombinedSource(this.slots) : assert(slots.nonNulls.isNotEmpty);
+  CombinedSource(this.slots, {this._unopened = const []}) : assert(slots.nonNulls.isNotEmpty);
 
   /// Its providers in the places the playlist has them: null where one is missing (deleted, or it
   /// did not open). The others keep their places, so the ids saved in favorites and history (and
@@ -36,9 +36,18 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
   /// The providers there are.
   Iterable<CombinedPart> get parts => slots.nonNulls;
 
-  /// The providers whose lists could not be had the last time they were asked for, by name: a
-  /// catalog without them is not the whole one.
-  final failed = <String>{};
+  /// Its providers that did not open, by name: no source to ask again.
+  final Iterable<String> _unopened;
+
+  /// The lists that could not be had the last time they were asked for: each with its provider's
+  /// place, as another list of the same one, or a provider of the same name, may well have come.
+  final _missing = <(int part, String list)>{};
+
+  /// The providers missing some list, or all, by name: a catalog without them is not the whole one.
+  Set<String> get failed => {..._unopened, for (final (i, _) in _missing) slots[i]!.name};
+
+  /// Whether some list is missing that may come if it is asked for again.
+  bool get missesLists => _missing.isNotEmpty;
 
   static const _sep = '~';
 
@@ -56,21 +65,21 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
   String? _wrapOrNull(int part, String? id) => id == null ? null : wrap(part, id);
   String? _raw(String? id) => id == null ? null : _unwrap(id).$2;
 
-  /// [ask] of every provider, together, in their order. One that fails is left out; only when all
-  /// fail does this fail too.
-  Future<List<T>> _all<T>(Future<List<T>> Function(int part, ContentSource s) ask) async {
+  /// [ask] of every provider for its [list], together, in their order. One that fails is left out;
+  /// only when all fail does this fail too.
+  Future<List<T>> _all<T>(String list, Future<List<T>> Function(int part, ContentSource s) ask) async {
     Object? error;
     final lists = await Future.wait([
       for (final (i, p) in slots.indexed)
         if (p != null)
           ask(i, p.source)
               .then((l) {
-                failed.remove(p.name);
+                _missing.remove((i, list));
                 return l;
               })
               .catchError((Object e) {
                 error ??= e;
-                failed.add(p.name);
+                _missing.add((i, list));
                 return <T>[];
               }),
     ]);
@@ -89,36 +98,49 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
   // Categories and lists
 
   @override
-  Future<List<Category>> liveCategories() => _all((i, s) async => _named(i, await s.liveCategories()));
+  Future<List<Category>> liveCategories() =>
+      _all('live categories', (i, s) async => _named(i, await s.liveCategories()));
 
   @override
-  Future<List<Category>> movieCategories() => _all((i, s) async => _named(i, await s.movieCategories()));
+  Future<List<Category>> movieCategories() =>
+      _all('movie categories', (i, s) async => _named(i, await s.movieCategories()));
 
   @override
-  Future<List<Category>> seriesCategories() => _all((i, s) async => _named(i, await s.seriesCategories()));
+  Future<List<Category>> seriesCategories() =>
+      _all('series categories', (i, s) async => _named(i, await s.seriesCategories()));
 
   @override
   Future<List<LiveChannel>> liveChannels([String? categoryId]) => _list(
+    'live',
     categoryId,
     (s, c) => s.liveChannels(c),
     (i, x) => x.withIds(wrap(i, x.id), _wrapOrNull(i, x.categoryId), epgId: partEpgId(i, x.epgId)),
   );
 
   @override
-  Future<List<Movie>> movies([String? categoryId]) =>
-      _list(categoryId, (s, c) => s.movies(c), (i, x) => x.withIds(wrap(i, x.id), _wrapOrNull(i, x.categoryId)));
+  Future<List<Movie>> movies([String? categoryId]) => _list(
+    'movies',
+    categoryId,
+    (s, c) => s.movies(c),
+    (i, x) => x.withIds(wrap(i, x.id), _wrapOrNull(i, x.categoryId)),
+  );
 
   @override
-  Future<List<Series>> series([String? categoryId]) =>
-      _list(categoryId, (s, c) => s.series(c), (i, x) => x.withIds(wrap(i, x.id), _wrapOrNull(i, x.categoryId)));
+  Future<List<Series>> series([String? categoryId]) => _list(
+    'series',
+    categoryId,
+    (s, c) => s.series(c),
+    (i, x) => x.withIds(wrap(i, x.id), _wrapOrNull(i, x.categoryId)),
+  );
 
   /// A category's items, from its provider; or every provider's.
   Future<List<T>> _list<T>(
+    String list,
     String? categoryId,
     Future<List<T>> Function(ContentSource s, String? category) ask,
     T Function(int part, T x) rewrap,
   ) async {
-    if (categoryId == null) return _all((i, s) async => [for (final x in await ask(s, null)) rewrap(i, x)]);
+    if (categoryId == null) return _all(list, (i, s) async => [for (final x in await ask(s, null)) rewrap(i, x)]);
     final i = int.tryParse(categoryId.split(_sep).first) ?? -1;
     final p = i < 0 || i >= slots.length ? null : slots[i];
     if (p == null) return const [];
@@ -204,11 +226,18 @@ class CombinedSource implements ContentSource, MovieDetails, KidsFilter, Closabl
 
   @override
   Map<String, String> headersFor(String url) {
+    XtreamSource? panel;
     for (final p in parts) {
+      // A panel's agent goes with whatever address it is asked about: only its own streams are, the
+      // account's in the address before another's on the same server
+      if (p.source case final XtreamSource x) {
+        if (x.serves(url) && (panel == null || !panel.isOfAccount(url) && x.isOfAccount(url))) panel = x;
+        continue;
+      }
       final h = p.source.headersFor(url);
       if (h.isNotEmpty) return h;
     }
-    return const {};
+    return panel?.headersFor(url) ?? const {};
   }
 
   @override

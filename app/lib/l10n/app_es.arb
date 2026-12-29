@@ -52,6 +52,7 @@
   "trackN": "Pista {n}",
   "languageName": "{code, select, spa{Español} eng{Inglés} fra{Francés} deu{Alemán} ita{Italiano} por{Portugués} jpn{Japonés} kor{Coreano} zho{Chino} ara{Árabe} rus{Ruso} other{{code}}}",
   "listPartsMissing": "{names} no respondió: las listas siguen como estaban.",
+  "listPartsNotIn": "{names} no respondió: sus títulos y canales faltan por ahora.",
   "errorBadAddress": "Revisa la dirección del servidor: tal como está escrita no puede ser una.",
   "errorWrongServer": "Revisa la dirección del servidor, el usuario y la contraseña.",
   "errorProviderBusy": "Tu proveedor está saturado o caído un rato. Prueba de nuevo en unos minutos.",

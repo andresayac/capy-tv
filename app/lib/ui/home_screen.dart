@@ -118,6 +118,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // now: by the time the catalog comes another playlist may be open
     final library = currentLibrary.value;
     final catalogDone = _catalog.load().then((data) {
+      _sayMissing();
       unawaited(PosterWall.remember(data, adultHidden: _source.hideAdult));
       // A catalog in another language than the app's: the trends' titles in that one too. Read off
       // the UI's thread, as the catalog comes in and the screen is busiest
@@ -142,6 +143,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }),
     );
+  }
+
+  /// A combined list opened without some of its providers: said once, or their titles would just
+  /// not be there. What failed is asked for again a while later (see [Catalog.load]).
+  void _sayMissing() {
+    if (!mounted) return;
+    if (widget.source case CombinedSource(:final failed) when failed.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.listPartsNotIn(failed.join(', '))), duration: const Duration(seconds: 8)),
+      );
+    }
   }
 
   /// Something another device sent to play here, in this playlist: whatever is open over Home

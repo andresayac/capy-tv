@@ -112,6 +112,8 @@
   },
   "listPartsMissing": "{names} did not answer: the lists stay as they were.",
   "@listPartsMissing": {"placeholders": {"names": {"type": "String"}}},
+  "listPartsNotIn": "{names} did not answer: those titles and channels are missing for now.",
+  "@listPartsNotIn": {"placeholders": {"names": {"type": "String"}}},
   "errorBadAddress": "Check the server's address: it can't be one as written.",
   "errorWrongServer": "Check the server's address, the username and the password.",
   "errorProviderBusy": "Your provider is overloaded or down for a while. Try again in a few minutes.",

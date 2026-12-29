@@ -2,6 +2,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import 'combined.dart';
 import 'matching.dart';
 import 'models.dart';
 import 'source.dart';
@@ -43,7 +44,12 @@ class Catalog {
         if (_data == loading) _data = null; // nothing came: Retry asks again at once
         throw error!;
       }
-      if (error != null && _data == loading) _retryAt = DateTime.now().add(retryAfter);
+      // A combined list leaves out the providers that failed, with no error
+      final missing = switch (source) {
+        final CombinedSource c => c.missesLists,
+        _ => false,
+      };
+      if ((error != null || missing) && _data == loading) _retryAt = DateTime.now().add(retryAfter);
       final movies = r[1] as List<Movie>, series = r[2] as List<Series>;
       // Which items are versions of one title: off the UI thread when there are a lot of names
       final names = [

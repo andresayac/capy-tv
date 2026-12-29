@@ -246,15 +246,16 @@ class Playlist {
     if (slots.nonNulls.isEmpty) throw error ?? const SourceException(SourceError.notFound);
     // Each panel's clock, for its catch-up: in the background, and one that fails only keeps ours
     for (final p in slots.nonNulls) {
-      if (p.source case final XtreamSource x) unawaited(x.login().then((_) {}, onError: (Object _) {}));
+      if (p.source case final XtreamSource x) x.loginInBackground();
     }
-    return CombinedSource(slots)..failed.addAll(failed);
+    return CombinedSource(slots, unopened: failed);
   }
 
   /// Throws a SourceException unless the playlist loads (M3U) or the account logs in (Xtream).
   Future<void> verify() async {
     if (type == PlaylistType.combined) {
-      await open(); // at least one of its playlists opens
+      final source = await open(); // at least one of its playlists opens
+      if (source case final Closable c) c.close(); // its logins in the background too
       return;
     }
     if (type == PlaylistType.m3u) {

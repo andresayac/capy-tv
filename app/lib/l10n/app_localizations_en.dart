@@ -199,6 +199,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String listPartsNotIn(String names) {
+    return '$names did not answer: those titles and channels are missing for now.';
+  }
+
+  @override
   String get errorBadAddress => 'Check the server\'s address: it can\'t be one as written.';
 
   @override

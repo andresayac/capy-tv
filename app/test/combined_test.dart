@@ -4,9 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/catalog.dart';
 import 'package:iptv_player/data/combined.dart';
 import 'package:iptv_player/data/epg.dart';
+import 'package:iptv_player/data/m3u.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/playlists.dart';
 import 'package:iptv_player/data/source.dart';
+import 'package:iptv_player/data/xtream.dart';
 
 /// A provider with a few lists, or one that cannot be reached.
 class _Fake implements ContentSource {
@@ -15,6 +17,7 @@ class _Fake implements ContentSource {
     this.movieList = const [],
     this.seriesList = const [],
     this.down = false,
+    this.moviesDown = false,
     this.live = const [],
     EpgGuide? epg,
   }) : epg = epg ?? EpgGuide.empty;
@@ -24,7 +27,7 @@ class _Fake implements ContentSource {
   final EpgGuide epg;
   final List<Movie> movieList;
   final List<Series> seriesList;
-  final bool down;
+  bool down, moviesDown;
 
   Future<List<T>> _or<T>(List<T> v) async => down ? throw const SourceException(SourceError.unreachable) : v;
 
@@ -37,10 +40,14 @@ class _Fake implements ContentSource {
   @override
   Future<List<Category>> movieCategories() => _or(const [Category(id: '7', name: 'Estrenos')]);
   @override
-  Future<List<Movie>> movies([String? categoryId]) => _or([
-    for (final m in movieList)
-      if (categoryId == null || m.categoryId == categoryId) m,
-  ]);
+  Future<List<Movie>> movies([String? categoryId]) async {
+    if (moviesDown) throw const SourceException(SourceError.httpStatus, '503');
+    return _or([
+      for (final m in movieList)
+        if (categoryId == null || m.categoryId == categoryId) m,
+    ]);
+  }
+
   @override
   Future<List<Category>> seriesCategories() => _or(const []);
   @override
@@ -164,6 +171,68 @@ void main() {
     final d = CombinedSource([(name: 'Down', source: down), (name: 'B', source: b)]);
     await d.movies();
     expect(d.failed, {'Down'});
+  });
+
+  test('a list that failed is not made up for by another list, nor by a provider of the same name', () async {
+    final flaky = _Fake(
+      'flaky.test',
+      moviesDown: true,
+      live: const [LiveChannel(id: '1', name: 'News')],
+    );
+    final c = CombinedSource([(name: 'Same', source: flaky), (name: 'Same', source: b)]);
+    await Catalog(c).load();
+    expect(c.failed, {'Same'}, reason: 'its channels came after its movies failed, and the other one had both');
+    flaky.moviesDown = false;
+    await c.movies();
+    expect(c.failed, isEmpty);
+    expect(CombinedSource([null, (name: 'B', source: b)], unopened: ['Gone']).failed, {'Gone'});
+  });
+
+  test('a provider down as the list opened is asked again a while later', () async {
+    final wait = Catalog.retryAfter;
+    addTearDown(() => Catalog.retryAfter = wait);
+    Catalog.retryAfter = Duration.zero;
+    final late = _Fake(
+      'late.test',
+      down: true,
+      movieList: const [Movie(id: '1', name: 'Late')],
+    );
+    final whole = _Fake(
+      'whole.test',
+      live: const [LiveChannel(id: '1', name: 'News')],
+      movieList: const [Movie(id: '2', name: 'Heat')],
+      seriesList: const [Series(id: '3', name: 'Lupin')],
+    );
+    final catalog = Catalog(CombinedSource([(name: 'Late', source: late), (name: 'Whole', source: whole)]));
+    expect([for (final m in (await catalog.load()).movies) m.name], ['Heat']);
+    late.down = false;
+    final data = await catalog.load();
+    expect([for (final m in data.movies) m.name], ['Late', 'Heat']);
+    expect(await catalog.load(), same(data), reason: 'nothing missing any more: kept');
+  });
+
+  test("each stream is sent with its own provider's headers", () {
+    XtreamSource panel(String server, String user, String? agent) =>
+        XtreamSource(server: server, username: user, password: 'p', userAgent: agent);
+    final c = CombinedSource([
+      (name: 'A', source: panel('http://a.test', 'u', 'Agent A')),
+      (name: 'B', source: panel('http://b.test', 'u', 'Agent B')),
+      (name: 'Second on B', source: panel('http://b.test', 'v', 'Agent V')),
+      (name: 'Plain', source: panel('http://plain.test', 'u', null)),
+      (
+        name: 'M3U',
+        source: M3uSource(const [
+          M3uEntry(name: 'One', url: 'http://m.test/1.ts', headers: {'Referer': 'http://m.test/'}),
+          M3uEntry(name: 'Two', url: 'http://m.test/2.ts'),
+        ]),
+      ),
+    ]);
+    expect(c.headersFor('http://a.test/live/u/p/1.ts'), {'User-Agent': 'Agent A'});
+    expect(c.headersFor('http://b.test/live/u/p/1.ts'), {'User-Agent': 'Agent B'});
+    expect(c.headersFor('http://b.test/movie/v/p/1.mp4'), {'User-Agent': 'Agent V'}, reason: 'the account counts too');
+    expect(c.headersFor('http://plain.test/live/u/p/1.ts'), isEmpty);
+    expect(c.headersFor('http://m.test/1.ts'), {'Referer': 'http://m.test/'});
+    expect(c.headersFor('http://m.test/2.ts'), isEmpty);
   });
 
   test('a combined playlist keeps the playlists it joins, in order', () {

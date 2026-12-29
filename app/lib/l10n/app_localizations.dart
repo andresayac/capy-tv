@@ -404,6 +404,12 @@ abstract class AppLocalizations {
   /// **'{names} did not answer: the lists stay as they were.'**
   String listPartsMissing(String names);
 
+  /// No description provided for @listPartsNotIn.
+  ///
+  /// In en, this message translates to:
+  /// **'{names} did not answer: those titles and channels are missing for now.'**
+  String listPartsNotIn(String names);
+
   /// No description provided for @errorBadAddress.
   ///
   /// In en, this message translates to:
