@@ -247,7 +247,7 @@ function HomeScreen({ source }: { source: ContentSource }) {
       popTo(depth);
       // What was open closes and something else plays: say where it came from
       if (r.from) toast(t('sentFrom', { device: r.from }));
-      playFromLibrary(r.ref, r.position);
+      playFromLibrary(r.ref, r.position, true);
     };
     take();
     return castRequest.listen(take);
@@ -308,6 +308,7 @@ function HomeScreen({ source }: { source: ContentSource }) {
           return (
             <div
               key={i}
+              data-tab
               ref={(el) => {
                 panes.current[i] = el;
               }}

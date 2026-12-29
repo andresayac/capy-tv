@@ -25,7 +25,7 @@ import { Keys } from '../platform/tv';
 import { session } from '../session';
 import { CapyStatus, Focusable, Icon, Notifier, PrimaryButton, SecondaryButton, useNotifier } from '../ui/components';
 import { activeLayer, focus, focusables, focused } from '../ui/focus';
-import { closeDialogs, push, showDialog, useBack, useKeys } from '../ui/router';
+import { closeDialogs, push, showDialog, toast, useBack, useKeys } from '../ui/router';
 import { useRowWindow } from '../ui/window';
 import { NetImage } from './home';
 import './player.css';
@@ -68,6 +68,44 @@ function liveRef(c: LiveChannel): MediaRef {
   if (c.url) r.url = c.url;
   if (c.epgId) r.epg = c.epgId;
   return r;
+}
+
+/** The wait for a title to play that is under way (0: none), and how many there have been. */
+let waiting = 0;
+let waits = 0;
+
+/**
+ * What [get] brings for a title about to play (the rest of its series, its age rating); undefined
+ * when it is not to play any more. One at a time: a second OK meanwhile would open a second player
+ * over the first, both on the one engine. Nor does it play over what the user went to in those
+ * seconds: another tab, screen or dialog. What another device [sent] is not turned away: it takes
+ * the place of the one waited for, wherever the user is in the playlist.
+ */
+export async function waitToPlay<T>(get: () => Promise<T>, sent = false): Promise<T | undefined> {
+  if (waiting && !sent) return undefined;
+  const mine = (waiting = ++waits);
+  const from = session();
+  const layer = activeLayer();
+  const at = focused();
+  const tab = at && at.closest<HTMLElement>('[data-tab]');
+  const wanted = () => {
+    if (waiting !== mine) return false;
+    try {
+      if (session() !== from) return false;
+    } catch {
+      return false; // no playlist open any more
+    }
+    return sent || (activeLayer() === layer && (!tab || tab.offsetParent !== null));
+  };
+  // Said when it takes a moment: with nothing on screen, OK looks like it did nothing
+  const slow = window.setTimeout(() => toast(t('connecting'), 2500), 300);
+  try {
+    const got = await get();
+    return wanted() ? got : undefined;
+  } finally {
+    clearTimeout(slow);
+    if (waiting === mine) waiting = 0;
+  }
 }
 
 const HIDE_AFTER = 3500;
@@ -252,6 +290,7 @@ class Playback extends Notifier {
   private openedAt = 0;
   private hadDuration = false; // once started: a stream of unknown kind with a length is on demand
   private paused = false; // by the user: a still picture is then no stall
+  private broken = false; // on demand: it dropped while paused, and is opened again when played on
   private reopens = 0; // since it last played for a while
   private reopening = false; // waiting to open it again, or opening it
   private attempt = 0; // the latest reopening, so an older one that settles late is ignored
@@ -421,6 +460,7 @@ class Playback extends Notifier {
 
   /** Opens the item; [sameItem] for its next copy after one that did not start. */
   private open(sameItem = false): void {
+    if (this.disposed || this.timeUp) return; // a panel that outlived the player, a zap or a return after the time was up
     const item = this.item;
     if (!sameItem) {
       const copies = copiesOf(item);
@@ -431,7 +471,7 @@ class Playback extends Notifier {
     }
     const copy = this.copies[this.copy];
     nowPlaying.set({ title: item.title, subtitle: item.subtitle });
-    this.started = this.failed = this.reconnecting = this.paused = this.reopening = this.hadDuration = false;
+    this.started = this.failed = this.reconnecting = this.paused = this.broken = this.reopening = this.hadDuration = false;
     const session = ++this.session;
     this.reopens = 0;
     this.reopenedAt = 0;
@@ -580,7 +620,7 @@ class Playback extends Notifier {
     if (this.seekTarget >= 0 && (Math.abs(p - this.seekTarget) < 3000 || !player.seeking)) this.seekTarget = -1;
     // Refused or never answered it may be anywhere: where one was stays saved until playing gets there
     if (this.resumeTo >= 0 && (Math.abs(p - this.resumeTo) < 3000 || (this.resumeSent && !player.seeking && player.seekLanded))) this.resumeTo = -1;
-    if (this.started && st === 'playing' && !this.reconnecting && p > 0) this.goodPosition = p;
+    if (this.started && (st === 'playing' || st === 'paused') && !this.reconnecting && p > 0) this.goodPosition = p;
     if (!this.started && p >= 500 && (st === 'playing' || st === 'paused')) {
       clearTimeout(this.watchdog);
       StreamStats.started(this.copies[this.copy].url, Date.now() - this.openedAt);
@@ -675,6 +715,8 @@ class Playback extends Notifier {
     this.timeUp = true;
     this.noteTime();
     this.saveProgress();
+    // What waited to open or to give up: it would play under the prompt
+    for (const timer of [this.watchdog, this.reopenTimer, this.zapTimer]) clearTimeout(timer);
     player.stop();
     for (;;) {
       const more = await showDialog<boolean>((done) => <TimeUpPrompt done={done} />);
@@ -715,10 +757,16 @@ class Playback extends Notifier {
 
   /**
    * The stream dropped or froze after it had started: opens it again after a pause that grows
-   * each time, and gives up after a few tries.
+   * each time, and gives up after a few tries. A film the user had paused waits for them to play
+   * it on: opened again it would run with nobody watching.
    */
   private recover(): void {
-    if (this.failed || this.reopening) return; // already on it
+    if (this.failed || this.reopening || this.timeUp) return; // already on it, or stopped for today
+    if (this.paused && !this.live) {
+      this.broken = true;
+      this.reconnecting = false;
+      return this.notify();
+    }
     if (this.reopens >= (this.live ? MAX_REOPENS : MAX_VOD_REOPENS)) return this.giveUp();
     this.reopen(1000 << this.reopens++);
   }
@@ -732,12 +780,14 @@ class Playback extends Notifier {
 
   /** Opens the copy playing again after [delay] ms; on demand, back where it was. */
   private reopen(delay: number): void {
+    if (this.disposed || this.timeUp) return;
     const session = this.session;
     const attempt = ++this.attempt;
     const copy = this.copies[this.copy];
     // Where it was headed if a resume or a skip was under way, not the near 0 it had got to
     const at = this.live ? 0 : this.resumeTo >= 0 ? this.resumeTo : this.seekTarget >= 0 ? this.seekTarget : this.goodPosition;
     this.resumeSent = false; // opening it tells whoever listens: not to be taken for a landing
+    this.broken = false;
     this.reconnecting = this.reopening = true;
     this.reopenedAt = 0;
     this.notify();
@@ -776,7 +826,7 @@ class Playback extends Notifier {
 
   /** The TV brought the app back: the controls show; a live channel is opened afresh. */
   private onVisibility = (): void => {
-    if (document.hidden) return;
+    if (document.hidden || this.timeUp) return; // the time is up: only the PIN plays on
     this.poke();
     if (this.failed) return;
     if (!this.started) return this.open(true); // it was still opening: this copy from the start
@@ -789,6 +839,10 @@ class Playback extends Notifier {
 
   /** Play/pause from the user, remembered so a paused live picture is not taken for a stall. */
   togglePlay = (): void => {
+    if (this.broken) {
+      this.reopen(0); // it dropped while paused: from where it was
+      return this.poke();
+    }
     const pausing = player.state === 'playing';
     player.playOrPause();
     this.paused = pausing;
@@ -803,7 +857,7 @@ class Playback extends Notifier {
     if (this.seekTarget >= 0) return this.seekTarget;
     if (this.resumeTo >= 0 && (!this.resumeSent || player.seeking)) return this.resumeTo;
     // Broken off and being opened again: where it was, not the 0:00 of a fresh start
-    if (this.reconnecting && !this.live && this.goodPosition > 0) return this.goodPosition;
+    if ((this.reconnecting || this.broken) && !this.live && this.goodPosition > 0) return this.goodPosition;
     return player.position;
   }
 
@@ -820,7 +874,7 @@ class Playback extends Notifier {
   };
 
   seekBy = (ms: number): void => {
-    if (this.live || this.failed || !this.started || this.reopening) return;
+    if (this.live || this.failed || !this.started || this.reopening || this.broken) return;
     // On from where the last skip is going, however long it is taking to get there
     const from = this.displayPosition;
     const dur = player.duration;
@@ -845,7 +899,7 @@ class Playback extends Notifier {
   /** "Skip intro" shows while the marked opening titles play. */
   get introOffered(): boolean {
     const intro = this.intro;
-    if (this.introSkipped || !introMarks.complete(intro) || !this.started || this.failed || this.reconnecting) return false;
+    if (this.introSkipped || !introMarks.complete(intro) || !this.started || this.failed || this.reconnecting || this.broken) return false;
     const pos = this.displayPosition;
     return pos >= intro!.start! - 1000 && pos < intro!.end! - 2000;
   }
@@ -888,6 +942,7 @@ class Playback extends Notifier {
 
   /** Moves through the queue: channel zapping for live, previous/next episode on demand. Stops at the ends. */
   go = (step: number): void => {
+    if (this.disposed) return; // from a side panel still open once the player closed
     const next = this.index + step;
     if (next < 0 || next >= this.items.length) return;
     this.saveProgress();
@@ -908,6 +963,7 @@ class Playback extends Notifier {
   leave = (): void => {
     this.saveProgress();
     this.left = true;
+    closeDialogs(); // a side panel left open as the last title ends: it would stay over the page, playing with no player
     this.done();
   };
 
@@ -919,7 +975,7 @@ class Playback extends Notifier {
     if (this.resumeTo >= 0) return; // not there yet: where it was stays
     // Broken off and being opened again, or given up on: where it was, not where the fresh copy
     // is (from 0, or "ended" by a connection that closed)
-    const broken = this.reconnecting || this.reopening || this.failed;
+    const broken = this.reconnecting || this.reopening || this.broken || this.failed;
     const at = broken ? this.goodPosition : this.seekTarget >= 0 ? this.seekTarget : player.position;
     if (broken && at <= 0) return;
     const pos = (player.state === 'ended' && !broken) || at >= dur - 5000 ? dur : at;

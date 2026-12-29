@@ -25,7 +25,7 @@ import { showChannelSheet } from './channel';
 import { openMovie, openSeries } from './details';
 import { ForYouRail } from './foryou';
 import { NetImage, useAsync } from './home';
-import { PlayItem, playQueue } from './player';
+import { PlayItem, playQueue, waitToPlay } from './player';
 import { changeProfile, ProfileAvatar } from './profiles';
 import { openSurprise } from './surprise';
 
@@ -67,19 +67,24 @@ function playRefs(refs: MediaRef[], index: number): void {
 /**
  * Plays [r] from the library; an episode with the rest of its series around it, so the next one
  * follows as from the series' page (one alone if the provider does not answer in time). [from]:
- * where to start, in place of where it was left.
+ * where to start, in place of where it was left. [sent]: by another device (see waitToPlay).
  */
-export async function playFromLibrary(r: MediaRef, from?: number): Promise<void> {
+export async function playFromLibrary(r: MediaRef, from?: number, sent = false): Promise<void> {
   if (r.kind === 'episode' && r.seriesId) {
     const { source } = session();
+    const d = await waitToPlay(
+      () =>
+        Promise.race([
+          source.seriesDetail(refToSeries(r)),
+          new Promise<never>((_, no) => setTimeout(() => no(new Error('timeout')), 6000)),
+        ]).catch(() => null),
+      sent,
+    );
+    if (d === undefined) return;
     try {
-      const d = await Promise.race([
-        source.seriesDetail(refToSeries(r)),
-        new Promise<never>((_, no) => setTimeout(() => no(new Error('timeout')), 6000)),
-      ]);
-      const all = ([] as Episode[]).concat(...d.seasons.map((x) => x.episodes));
+      const all = d ? ([] as Episode[]).concat(...d.seasons.map((x) => x.episodes)) : [];
       const i = all.findIndex((x) => x.id === r.id);
-      if (i >= 0) {
+      if (d && i >= 0) {
         const items: PlayItem[] = all.map((x) => ({ url: source.episodeUrl(x), title: d.series.name, subtitle: episodeSubtitle(x, d.series.name), ref: episodeRef(d.series, x) }));
         items[i].start = from;
         return playQueue(items, i);
