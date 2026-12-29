@@ -75,8 +75,9 @@ final _latinMarks = RegExp('[\u0300-\u036f]');
 final _bracketed = RegExp(r'\(\d{4}\)|\[[^\]]*\]');
 final _yearInBrackets = RegExp(r'\(\d{4}\)');
 
-/// A bracket that starts a name with the number of a sequel after it: "[REC] 2".
-final _sequelOfBracketed = RegExp(r'^\s*\[([^\]]*)\](?=\s*[2-9²³](?![\p{L}\p{N}]))', unicode: true);
+/// A bracket that starts a name with only the number of a sequel after it: "[REC] 2", "[REC] 3:
+/// Génesis". Not "[NETFLIX] 3 Body Problem" nor "[FOX] 9-1-1", whose number starts the title.
+final _sequelOfBracketed = RegExp(r'^\s*\[([^\]]*)\](?=\s*(?:[²³]|[2-9]\s*(?:$|[:\[(]|-\s)))');
 final _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
 final _qualityTags = RegExp(r'\b(4k|uhd|fhd|hd|sd|1080p|720p|hevc|h265|x265)\b');
 final _notAlnum = RegExp(r'[^a-z0-9]+');
@@ -87,16 +88,18 @@ final _notLetterOrDigit = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
 /// [anyScript]: the keys saved in libraries were made that way and must stay the same.
 /// What is in square brackets is a provider's tag, unless it is the title itself: "[REC]", "[REC] 2".
 String looseTitle(String s, {bool anyScript = false}) {
-  final name = fold(s).replaceFirstMapped(_sequelOfBracketed, (m) => _isTag(m[1]!) ? m[0]! : ' ${m[1]} ');
-  var title = name.replaceAll(_bracketed, ' ').replaceAll(_qualityTags, ' ');
-  if (!_letterOrDigit.hasMatch(title)) title = name.replaceAll(_yearInBrackets, ' ').replaceAll(_qualityTags, ' ');
+  // The quality first: "[REC] 2 4K" is "[REC] 2"
+  final name = fold(s)
+      .replaceAll(_qualityTags, ' ')
+      .replaceFirstMapped(_sequelOfBracketed, (m) => _isTag(m[1]!) ? m[0]! : ' ${m[1]} ');
+  var title = name.replaceAll(_bracketed, ' ');
+  if (!_letterOrDigit.hasMatch(title)) title = name.replaceAll(_yearInBrackets, ' ');
   return title.replaceAll(anyScript ? _notLetterOrDigit : _notAlnum, ' ').trim();
 }
 
-/// Whether what a bracket holds is a provider's tag: a quality, a language, a year, or a code of
-/// two letters.
+/// Whether what a bracket holds, its quality taken out, is a provider's tag: a language, a year, or
+/// a code of two letters.
 bool _isTag(String bracket) => bracket
-    .replaceAll(_qualityTags, ' ')
     .split(_notLetterOrDigit)
     .every((w) => w.length <= 2 || int.tryParse(w) != null || _tags.contains(w) || _languages.contains(w));
 

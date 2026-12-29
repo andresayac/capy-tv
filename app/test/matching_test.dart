@@ -217,6 +217,13 @@ void main() {
       expect(looseTitle('[$tag] 2 Fast 2 Furious'), '2 fast 2 furious', reason: tag);
     }
     expect(looseTitle('[NETFLIX] Dark'), 'dark');
+    // Nor is it a sequel's number when the title starts with it
+    expect(looseTitle('[NETFLIX] 3 Body Problem'), '3 body problem');
+    expect(looseTitle('[FOX] 9-1-1'), '9 1 1');
+    for (final copy in ['[REC] 2 4K', '[4K] Rec 2', '[REC] 2 [ES]', '[REC] 2 - Latino']) {
+      expect(versionKey(copy, 2009), 'rec 2|2009', reason: copy);
+    }
+    expect(looseTitle('[REC] 3: Génesis'), 'rec 3 genesis');
     expect(looseTitle('기생충 [Latino]'), '', reason: 'the keys saved by Latin letters alone stay as they were');
     expect(looseTitle('[4K]', anyScript: true), '');
   });

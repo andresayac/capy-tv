@@ -130,6 +130,13 @@ void main() {
       expect(await finder.find(library, listed(series), upNext: true), isEmpty);
     });
 
+    test('after the last special, the series goes on where it was left', () async {
+      await watched(1, 3);
+      await watched(0, 1);
+      final next = (await NewEpisodeFinder(_Provider(specials: 1)).find(library, listed(series), upNext: true)).single;
+      expect((next.next.season, next.next.number, next.count), (1, 4, 2));
+    });
+
     test('what is new goes by the last real episode, whatever special was seen since', () async {
       final changed = Series(id: 's', name: 'Dark', updated: DateTime.now().add(const Duration(hours: 1)));
       await watched(1, 3);

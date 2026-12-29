@@ -116,5 +116,8 @@ void main() {
     expect((list.url, list.address), ('http://lists.example:8080/a.m3u?next=http://x', 'lists.example'));
     expect(typed(PlaylistType.m3u, 'https://lists.example/a.m3u').url, 'https://lists.example/a.m3u');
     expect(typed(PlaylistType.m3u, ' ').url, isEmpty, reason: 'still missing');
+    const before = Playlist(id: 'x', name: 'x', type: PlaylistType.m3u, url: 'lists.example/a.m3u');
+    final now = Playlist.create(type: PlaylistType.m3u, url: 'lists.example/a.m3u');
+    expect(before.sameAccount(now), isTrue, reason: 'one kept by an earlier version is the same list');
   });
 }

@@ -162,7 +162,7 @@ class Playlist {
 
   /// The server as it is reached: "host:8080", "http://host:8080/" and the like are one.
   String get _server {
-    if (type != PlaylistType.xtream) return url.trim();
+    if (type != PlaylistType.xtream) return withScheme(url.trim());
     try {
       return XtreamSource.normalizeServer(url).toString();
     } on Object {

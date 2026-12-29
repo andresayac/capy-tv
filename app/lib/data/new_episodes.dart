@@ -23,13 +23,14 @@ class NewEpisodeFinder {
     final series = {for (final s in data.series) s.id: s};
     // The latest episode watched of each series, newest first
     // By title: two copies of a series (4K, another provider) are one, at the latest episode in either
-    final last = <String, HistoryEntry>{};
+    final last = <String, HistoryEntry>{}, real = <String, HistoryEntry>{}; // real: specials aside
     for (final h in library.history) {
       if (h.ref.kind != MediaKind.episode || h.ref.seriesId == null) continue;
       // For what comes next, one only opened (the next episode starting by itself, left within
       // seconds) is passed over: the one seen to the end before it still says what is next
       if (upNext && !h.resumable && h.progress < 0.95) continue;
       final key = seriesKey(h.ref), had = last[key];
+      if ((h.ref.season ?? 0) > 0) real.putIfAbsent(key, () => h);
       // For what is new, a special seen since does not say how far it got: the last real episode does
       if (had == null || (!upNext && had.ref.season == 0 && !had.resumable && (h.ref.season ?? 0) > 0)) last[key] = h;
     }
@@ -56,14 +57,16 @@ class NewEpisodeFinder {
             },
           ));
       if (d == null) continue;
-      final after = [
+      List<Episode> following(MediaRef r) => [
         for (final e in [for (final list in d.seasons.values) ...list])
           // After a special (season 0, listed last) come the other specials, not the whole series again
-          if (e.season == h.ref.season
-              ? e.number > (h.ref.number ?? 0)
-              : h.ref.season != 0 && e.season > (h.ref.season ?? 0))
-            e,
+          if (e.season == r.season ? e.number > (r.number ?? 0) : r.season != 0 && e.season > (r.season ?? 0)) e,
       ];
+      var after = following(h.ref);
+      // The last special seen halfway through the series: it goes on where it was left
+      if (after.isEmpty && h.ref.season == 0) {
+        if (real[seriesKey(h.ref)] case final r? when !r.resumable) after = following(r.ref);
+      }
       if (after.isEmpty) continue;
       found.add((series: s, next: after.first, count: after.length));
     }
