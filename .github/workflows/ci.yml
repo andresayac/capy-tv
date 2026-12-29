@@ -1,5 +1,5 @@
-# Checks every change: on pushes to main and on pull requests. The sync server (with its image
-# started and asked if it is up), the app's tests on Linux and Windows, the Samsung TV app, and
+# Checks every change: on pushes to main and on pull requests. The sync server (with its compose
+# file read, and its image started and asked if it is up), the app's tests on Linux and Windows, the Samsung TV app, and
 # that no key or password got into the code. Changes to text alone (READMEs, docs, the site) do
 # not run it. Releases are built by release.yml.
 #
@@ -55,6 +55,9 @@ jobs:
       - name: Vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - run: go test -race ./...
+      # As README.md says to set it up: with the settings of the example
+      - name: Docker compose takes its file
+        run: docker compose --env-file .env.example config -q
       - name: Its image starts and answers
         run: |
           docker build -t capy-tv-sync .

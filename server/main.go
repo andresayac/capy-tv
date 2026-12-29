@@ -11,7 +11,7 @@
 //	SIGNUP_CODE   when set, creating an account needs this code (an invitation): a private server.
 //	              With none, no new accounts, unless SIGNUP_OPEN=1: anyone who reaches it may make one
 //	MAX_DATA_MB   the whole database's cap, default 2048; past it, no new accounts nor more data
-//	              (what is there stays, deletions go on). 0 is no limit
+//	              (what is there stays, and can be deleted or made smaller). 0 is no limit
 //	QUOTA_MB      space per account, default 50; 0 is no limit
 //	SESSION_DAYS  devices unused for this many days are signed out, default 180; 0 is never
 //	AI_MODEL      a language model for the devices' recommendations (none when unset), through any
@@ -34,6 +34,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -83,10 +84,6 @@ func main() {
 		}
 		return n
 	}
-	appDir := os.Getenv("APP_DIR")
-	if appDir == "" && path != ":memory:" {
-		appDir = filepath.Join(filepath.Dir(path), "app")
-	}
 	// "1", or "true" and the like: not ignored for being written another way
 	truthy := func(name string) bool {
 		return map[string]bool{"1": true, "true": true, "yes": true, "on": true}[strings.ToLower(os.Getenv(name))]
@@ -112,7 +109,7 @@ func main() {
 			PerHourTotal: number("AI_PER_HOUR_TOTAL", "300", 0),
 			MaxTokens:    number("AI_MAX_TOKENS", "4000", 0),
 		},
-		AppDir: appDir,
+		AppDir: appFolder(path),
 	})
 	if model := os.Getenv("AI_MODEL"); model != "" {
 		log.Printf("recommendations with %s: titles devices send for them are forwarded to it, never stored", model)
@@ -166,6 +163,22 @@ func main() {
 	store.Close()
 }
 
+// appFolder is where the app's releases go, "" for none. It is made here, for whoever runs the
+// server to copy them in: the container's image has no shell to make it with. Not being able to
+// (one that is read-only) is no reason to stop.
+func appFolder(data string) string {
+	dir := os.Getenv("APP_DIR")
+	if dir == "" && data != ":memory:" {
+		dir = filepath.Join(filepath.Dir(data), "app")
+	}
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			log.Printf("no folder for the app's releases: %v", err)
+		}
+	}
+	return dir
+}
+
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -203,7 +216,7 @@ var abis = map[string]bool{
 
 // logPath leaves relay rooms and install codes out: knowing one is what lets a phone in, or a
 // device take the app, as a token does. Also from a path the server redirects to its clean form,
-// or takes in capitals.
+// or takes in capitals. Percent-encoded, as it came: a line break in it would write a line of its own.
 func logPath(raw string) string {
 	clean := strings.ToLower(path.Clean(raw))
 	if rest, found := strings.CutPrefix(clean, "/i/"); found {
@@ -219,13 +232,15 @@ func logPath(raw string) string {
 	}
 	rest, found := strings.CutPrefix(clean, "/v1/relay/")
 	if !found {
-		return raw
+		return escaped(raw)
 	}
 	if _, to, more := strings.Cut(rest, "/"); more {
-		return "/v1/relay/{room}/" + to
+		return "/v1/relay/{room}/" + escaped(to)
 	}
 	return "/v1/relay/{room}"
 }
+
+func escaped(path string) string { return (&url.URL{Path: path}).EscapedPath() }
 
 type statusWriter struct {
 	http.ResponseWriter

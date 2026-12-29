@@ -13,8 +13,12 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       # Accounts only with this invitation code. With none, no new accounts, unless SIGNUP_OPEN=1:
       # anyone who finds the server may make one. Not there at all, compose stops: say which
-      SIGNUP_CODE: ${SIGNUP_CODE?set SIGNUP_CODE in .env (empty: no new accounts)}
+      SIGNUP_CODE: "${SIGNUP_CODE?set SIGNUP_CODE in .env (empty: no new accounts)}"
       SIGNUP_OPEN: ${SIGNUP_OPEN:-}
+      # Not set, these and the AI_* ones below take the server's own defaults (README.md, Configuration)
+      MAX_ACCOUNTS: ${MAX_ACCOUNTS:-}
+      SIGNIN_LIMIT: ${SIGNIN_LIMIT:-}
+      SESSION_DAYS: ${SESSION_DAYS:-}
       # The whole database's cap, in MB: past it, no new accounts nor more data (0: no limit)
       MAX_DATA_MB: ${MAX_DATA_MB:-2048}
       QUOTA_MB: ${QUOTA_MB:-50}
@@ -22,6 +26,9 @@ services:
       AI_MODEL: ${AI_MODEL:-}
       AI_BASE_URL: ${AI_BASE_URL:-https://ollama.com/v1}
       AI_API_KEY: ${AI_API_KEY:-}
+      AI_PER_HOUR: ${AI_PER_HOUR:-}
+      AI_PER_HOUR_TOTAL: ${AI_PER_HOUR_TOTAL:-}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-}
     volumes:
       - sync-data:/data
 

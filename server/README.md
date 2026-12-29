@@ -158,7 +158,7 @@ WantedBy=multi-user.target
 | `SIGNIN_LIMIT` | `10` | Sign-up and sign-in attempts per minute, per address and per email. Failed sign-ins to one account from one network also stop at 30 an hour and 100 a day |
 | `SIGNUP_CODE` | none | Invitation code needed to create an account. With none, no new accounts are made (unless `SIGNUP_OPEN`); those there are keep working |
 | `SIGNUP_OPEN` | off | `1` (or `true`) with no `SIGNUP_CODE`: anyone who reaches the server can create an account. The server says at startup which it is |
-| `MAX_DATA_MB` | `2048` | The whole database's cap. Past it no new accounts nor more data are taken (the devices say to ask you for space); what is there stays, and deleting still works. `0` is no limit |
+| `MAX_DATA_MB` | `2048` | The whole database's cap. Past it no new accounts nor more data are taken (the devices say to ask you for space); what is there stays, and deleting it or making it smaller still works. `0` is no limit |
 | `MAX_ACCOUNTS` | `0` (none) | No more accounts than this are created: a cap for a server open to anyone. A device asking past it is told the server says no |
 | `QUOTA_MB` | `50` | Space per account for all its items. `0` is no limit |
 | `SESSION_DAYS` | `180` | Devices unused for this many days are signed out. `0` is never |
@@ -168,7 +168,7 @@ WantedBy=multi-user.target
 | `AI_PER_HOUR` | `30` | Requests to the model per account and hour, so nobody runs through your quota |
 | `AI_PER_HOUR_TOTAL` | `300` | Requests to the model from all accounts together in an hour; `0` for no such cap |
 | `AI_MAX_TOKENS` | `4000` | The longest answer asked of the model: room for a reasoning model and the picks, not for a chat |
-| `APP_DIR` | `app` beside `DATA` (`/data/app` in Docker) | The app's releases, for devices to update themselves: see [App updates](#app-updates) |
+| `APP_DIR` | `app` beside `DATA` (`/data/app` in Docker) | The app's releases, for devices to update themselves, made at startup if it is not there: see [App updates](#app-updates) |
 
 ### A web app on another domain (CORS)
 
@@ -321,7 +321,7 @@ while the server runs (the target must not exist yet):
 
 ```sh
 docker compose exec sync /server backup /data/backup-$(date +%F).db   # with docker compose
-docker exec iptv-sync /server backup /data/backup-$(date +%F).db      # with docker run, as above
+docker exec capy-tv-sync /server backup /data/backup-$(date +%F).db   # with docker run, as above
 ```
 
 Or stop the server and copy `sync.db*`.
@@ -329,13 +329,20 @@ Or stop the server and copy `sync.db*`.
 To restore, stop the server, **delete `sync.db-wal` and `sync.db-shm`** if they are there, and put
 the copy in place of `sync.db`. Left behind (after a power cut or a crash), SQLite would apply that
 old `-wal` onto the copy and damage it. With Docker, whose image has no shell, through a helper
-container (the volume is `server_sync-data` with docker compose, `iptv-sync` with docker run):
+container (the volume is `server_sync-data` with docker compose, `capy-tv-sync` with docker run):
 
 ```sh
+# with docker compose
 docker compose stop sync
 docker run --rm -v server_sync-data:/data -v "$PWD":/b alpine sh -c \
   'rm -f /data/sync.db-wal /data/sync.db-shm && cp /b/backup.db /data/sync.db && chown 65532:65532 /data/sync.db'
 docker compose start sync
+
+# with docker run, as above
+docker stop capy-tv-sync
+docker run --rm -v capy-tv-sync:/data -v "$PWD":/b alpine sh -c \
+  'rm -f /data/sync.db-wal /data/sync.db-shm && cp /b/backup.db /data/sync.db && chown 65532:65532 /data/sync.db'
+docker start capy-tv-sync
 ```
 
 Devices notice that the server went back in time and send it what it is missing. Apart from emails
@@ -405,7 +412,7 @@ URL.
 | `GET /v1/relay/{room}/{to}?after=N` | long-poll → `{messages: [{seq, body}], next}`: the messages after N, as soon as there are any, else none after 25 s; `next` is the last seq returned, or N. Reads take nothing away · 404 `room` |
 | `DELETE /v1/relay/{room}` | header `X-Relay-Secret` → 204 · 403 `secret` · 404 `room` |
 | `GET /companion` | the companion page, for phones that reach their TV through the relay |
-| `GET /trailer?v=<YouTube id>` | an HTML page with YouTube's player, muted, playing seconds 8 to 33; it tells the page that frames it its state (`postMessage({trailer})`). For the Samsung TV app, whose `file://` pages YouTube refuses to play in · 404 for anything but a video id |
+| `GET /trailer?v=<YouTube id>` | an HTML page with YouTube's player, muted, playing seconds 6 to 33; it tells the page that frames it its state (`postMessage({trailer})`). For the Samsung TV app, whose `file://` pages YouTube refuses to play in · 404 for anything but a video id |
 
 Limits:
 
