@@ -267,10 +267,25 @@ export function addressOf(url: string, list?: string): string | null {
   if (hasScheme.test(url)) return isStreamAddress(url) ? url : null;
   try {
     const whole = new URL(url, list).href;
-    return isStreamAddress(whole) ? whole : null;
+    return isStreamAddress(whole) ? asFlutterWrites(whole) : null;
   } catch {
     return null; // the list's own address is not known, or this is none
   }
+}
+
+/**
+ * An address made whole, with the characters escaped that the Flutter app escapes ("[1080p]", a "%"
+ * that is no escape) and no others: the ids of both are hashed from it.
+ */
+function asFlutterWrites(url: string): string {
+  const path = url.indexOf('/', url.indexOf('://') + 3); // past the host, which may be an [IPv6] one
+  const escaped = url.slice(path).replace(/[[\]\\^`{}]/g, (c) => encodeURIComponent(c));
+  const written = escaped.replace(/%([0-9a-f]{2})?/gi, (m, hex?: string) => {
+    if (!hex) return '%25';
+    const c = String.fromCharCode(parseInt(hex, 16));
+    return /[\w.~-]/.test(c) ? c : m.toUpperCase();
+  });
+  return url.slice(0, path) + written;
 }
 
 const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;

@@ -266,10 +266,13 @@ export class M3uSource implements ContentSource {
    */
   private entryOf(kind: 'live' | 'movie', id: string, saved?: string): M3uEntry | undefined {
     const { urls, live, movie } = this.places || (this.places = this.findPlaces());
+    // As it is, before anything else is looked at: every channel of the list is asked for as one plays
+    const same = saved && urls.get(saved);
+    if (same) return same;
     const url = saved && (addressOf(saved, this.url) || saved);
     if (url) {
-      const same = urls.get(url);
-      if (same) return same;
+      const whole = urls.get(url);
+      if (whole) return whole;
       const hash = m3uHash(url);
       const steady = live.get(hash) || movie.get(hash);
       if (steady) return steady;
