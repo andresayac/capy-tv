@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../device.dart';
 import 'combined.dart';
+import 'library.dart';
 import 'm3u.dart';
 import 'secrets.dart';
 import 'source.dart';
@@ -16,17 +17,14 @@ import 'xtream_paths.dart';
 
 enum PlaylistType { xtream, m3u, combined }
 
-/// The server's name in [url], for a list given none: "host:8080" or a bare IP has no scheme, and
-/// read as it is would give an empty name.
-String _hostOf(String url) {
-  final host = Uri.tryParse(url.contains('://') ? url : 'http://$url')?.host;
-  return host == null || host.isEmpty ? url : host;
-}
+/// The server's name in [url]; empty when it cannot be read. "host:8080" or a bare IP has no scheme,
+/// and read as it is would give none.
+String _hostOf(String url) => Uri.tryParse(withScheme(url))?.host ?? '';
 
 /// A playlist configured by the user.
 class Playlist {
   /// The server's address for the screens: a link may carry the account in its path or query.
-  String get address => Uri.tryParse(url)?.host ?? '';
+  String get address => _hostOf(url);
 
   const Playlist({
     this.extra = const {},
@@ -71,10 +69,15 @@ class Playlist {
         userAgent: userAgent,
       );
     }
-    final u = url.trim();
+    final u = type == PlaylistType.m3u ? withScheme(url.trim()) : url.trim();
+    final host = _hostOf(u);
     return Playlist(
       id: newId(),
-      name: name.trim().isEmpty ? _hostOf(u) : name.trim(),
+      name: name.trim().isNotEmpty
+          ? name.trim()
+          : host.isEmpty
+          ? u
+          : host,
       type: type,
       url: u,
       username: username.trim(),
@@ -407,6 +410,7 @@ class PlaylistStore extends ChangeNotifier {
 
   Future<void> add(Playlist p) async {
     await load();
+    Library.playlistAdded(p.id);
     _playlists = [..._playlists!, p];
     await _write();
   }
@@ -418,6 +422,7 @@ class PlaylistStore extends ChangeNotifier {
     await _write();
   }
 
+  /// Removes [p] from this device, with its password and what every profile kept of it.
   Future<void> remove(Playlist p) async {
     await load();
     _playlists = _playlists!.where((x) => x.id != p.id).toList();
@@ -428,6 +433,10 @@ class PlaylistStore extends ChangeNotifier {
     } on Object {
       // Nothing can be read back from there either
     }
-    await _write();
+    try {
+      await _write();
+    } finally {
+      await Library.dropPlaylist(p.id); // also when another playlist's password could not be saved
+    }
   }
 }

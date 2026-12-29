@@ -110,6 +110,10 @@ bool isStreamAddress(String url) {
 
 final _scheme = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*):');
 
+/// A list's address as it can be asked for: people leave the "http://" out ("example.com/list.m3u").
+String withScheme(String url) =>
+    url.isEmpty || url.contains(RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://')) ? url : 'http://$url';
+
 const _streamSchemes = {'http', 'https', 'rtmp', 'rtmps', 'rtsp', 'udp', 'rtp', 'mms'};
 
 /// A line that can only be an entry, with no #EXTINF before it: scheme://something.
@@ -493,6 +497,7 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
   /// when the download fails. With [refetch] (the list is being updated) neither, and its guide is
   /// downloaded again too.
   static Future<M3uSource> load(String url, {http.Client? client, bool cached = true, bool refetch = false}) async {
+    url = withScheme(url); // saved as it was typed by an earlier version, or by another device
     final import = listImports.start(ListKind.playlist);
     try {
       final source = await _bring(url, client, cached, refetch, import);

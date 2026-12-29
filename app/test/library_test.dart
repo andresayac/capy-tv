@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/matching.dart';
 import 'package:iptv_player/data/models.dart';
+import 'package:iptv_player/device.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _movie = MediaRef(kind: MediaKind.movie, id: 'm1', title: 'Film', extension: 'mkv');
@@ -239,5 +240,45 @@ void main() {
   test('search folding ignores case and accents', () {
     expect(fold('Acción ÉPICA'), 'accion epica');
     expect(fold('Pequeño'), 'pequeno');
+  });
+
+  test('taken off My list, a title goes with every copy two devices added; a channel goes alone', () async {
+    final lib = await Library.load('copies', mainProfileId);
+    const latino = MediaRef(kind: MediaKind.movie, id: 'lat', title: 'Heat (1995)', year: 1995);
+    const uhd = MediaRef(kind: MediaKind.movie, id: '4k', title: 'Heat [4K]', year: 1995);
+    const remake = MediaRef(kind: MediaKind.movie, id: 'new', title: 'Heat', year: 2026);
+    const one = MediaRef(kind: MediaKind.live, id: 'c1', title: 'News');
+    const other = MediaRef(kind: MediaKind.live, id: 'c2', title: 'News');
+    final ahead = DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch;
+    final there = {
+      'favorites': [
+        for (final r in [latino, uhd, remake, one, other]) r.toJson(),
+      ],
+      'favAt': {latino.key: 1, uhd.key: ahead, remake.key: 3, one.key: 4, other.key: 5},
+    };
+    lib.merge(there);
+    await lib.toggleFavorite(latino);
+    lib.merge(there); // as the other device still has them
+    expect((lib.isFavorite(latino), lib.isFavorite(uhd)), (false, false));
+    expect(lib.favorites(MediaKind.movie).single.id, 'new');
+    await lib.toggleFavorite(one);
+    expect(lib.favorites(MediaKind.live).single.id, 'c2');
+  });
+
+  test('a browser has no name to note, and an empty one from before goes on as it came', () async {
+    final before = deviceName;
+    addTearDown(() => deviceName = before);
+    deviceName = '';
+    final lib = await Library.load('web', mainProfileId);
+    const half = Duration(minutes: 30), hour = Duration(hours: 1);
+    await lib.record(_movie, position: half, duration: hour);
+    expect((lib.toJson()['history'] as List).single as Map, isNot(contains('dev')));
+
+    // Dropped here, a device that keeps it would send it back, and this one drop it, without end
+    final old = lib.toJson();
+    ((old['history'] as List).single as Map)['dev'] = '';
+    final other = Library.fromJson(old);
+    expect(other.toJson(), old);
+    expect(other.leftElsewhere(here: 'TV'), isNull, reason: 'nowhere to say it was left');
   });
 }

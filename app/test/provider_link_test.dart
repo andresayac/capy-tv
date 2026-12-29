@@ -100,4 +100,21 @@ void main() {
     expect(x('http://tv.example:8080').sameAccount(x('http://tv.example:8081')), isFalse);
     expect(x('http://tv.example:8080').sameAccount(x('http://tv.example:8080', 'b')), isFalse);
   });
+
+  test('an address typed without http:// is that server, and a list is kept with it', () {
+    Playlist typed(PlaylistType type, String url) => Playlist.create(type: type, url: url, username: 'ana');
+    for (final (url, host) in [
+      ('tv.example:8080', 'tv.example'),
+      ('192.168.1.5:8080', '192.168.1.5'),
+      ('http://tv.example/x', 'tv.example'),
+    ]) {
+      final p = typed(PlaylistType.xtream, url);
+      expect((p.url, p.address, p.name), (url, host, host));
+    }
+    expect(typed(PlaylistType.xtream, 'http://?password=s3cret').address, isEmpty, reason: 'never the whole link');
+    final list = typed(PlaylistType.m3u, ' lists.example:8080/a.m3u?next=http://x ');
+    expect((list.url, list.address), ('http://lists.example:8080/a.m3u?next=http://x', 'lists.example'));
+    expect(typed(PlaylistType.m3u, 'https://lists.example/a.m3u').url, 'https://lists.example/a.m3u');
+    expect(typed(PlaylistType.m3u, ' ').url, isEmpty, reason: 'still missing');
+  });
 }

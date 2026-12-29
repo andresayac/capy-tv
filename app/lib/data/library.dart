@@ -160,7 +160,9 @@ class HistoryEntry {
   final Duration position, duration;
   final DateTime updated;
 
-  /// The device it was watched on, as it calls itself; null when saved before devices were noted.
+  /// The device it was watched on, as it calls itself; null when saved before devices were noted, or
+  /// when it has no name (a browser). Earlier versions wrote an empty one there: kept as it came, or
+  /// two devices would each put back their own and send it to the other without end.
   final String? device;
 
   double get progress =>
@@ -227,6 +229,31 @@ class Library extends ChangeNotifier {
 
   static Future<Library> load(String playlistId, String profileId) async =>
       Library._(playlistId, profileId, await stored(playlistId, profileId) ?? const <String, dynamic>{});
+
+  /// Playlists deleted since the app started: their library may still be open, or a TV playing from
+  /// it, and must not be saved again.
+  static final _dropped = <String>{};
+
+  /// Deletes what every profile keeps of a playlist on this device: its libraries, with the
+  /// addresses an M3U list's items carry, its AI picks and the rest noted about it.
+  static Future<void> dropPlaylist(String playlistId) async {
+    _dropped.add(playlistId);
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in prefs.getKeys().where(
+      (k) =>
+          k == 'library.$playlistId' ||
+          k.startsWith('library.$playlistId@') ||
+          k.startsWith('ai.picks.$playlistId.') ||
+          k == 'tmdbMisses.$playlistId' ||
+          k.startsWith('live.category.$playlistId.'),
+    )) {
+      await prefs.remove(k);
+    }
+  }
+
+  /// A playlist is added, maybe one deleted before (a backup brings it back with its id): its
+  /// library is saved again.
+  static void playlistAdded(String playlistId) => _dropped.remove(playlistId);
 
   /// Deletes every library of a profile on this device.
   static Future<void> dropProfile(String profileId) async {
@@ -424,12 +451,17 @@ class Library extends ChangeNotifier {
     return _favorites.where((f) => f.kind == r.kind && titleKey(f) == title).firstOrNull;
   }
 
-  /// Adds [r] to My list, or takes it out: the copy of its title there, whichever it is.
+  /// Adds [r] to My list, or takes it out: every copy of its title there, as two devices may have
+  /// added one each. A channel goes by itself.
   Future<void> toggleFavorite(MediaRef r) async {
-    if (_favoriteCopy(r) case final copy?) {
-      _favorites.removeWhere((f) => f.key == copy.key);
-      // After its own marker, which a device whose clock runs ahead may have put in the future
-      _unfavorited[copy.key] = max(_now(), (_favoriteAdded.remove(copy.key) ?? 0) + 1);
+    if (isFavorite(r)) {
+      bool goes(MediaRef f) =>
+          f.key == r.key || (r.kind != MediaKind.live && f.kind == r.kind && titleKey(f) == titleKey(r));
+      for (final copy in _favorites.where(goes)) {
+        // After its own marker, which a device whose clock runs ahead may have put in the future
+        _unfavorited[copy.key] = max(_now(), (_favoriteAdded.remove(copy.key) ?? 0) + 1);
+      }
+      _favorites.removeWhere(goes);
     } else {
       // After any marker from another device whose clock runs ahead
       _favoriteAdded[r.key] = max(_now(), (_unfavorited.remove(r.key) ?? 0) + 1);
@@ -486,7 +518,7 @@ class Library extends ChangeNotifier {
   /// latest title watched anywhere, when that was elsewhere, within [within] of [now].
   HistoryEntry? leftElsewhere({required String here, DateTime? now, Duration within = const Duration(hours: 12)}) {
     final h = _history.where((h) => h.ref.kind != MediaKind.live).firstOrNull;
-    if (h == null || !h.resumable || h.device == null || h.device == here) return null;
+    if (h == null || !h.resumable || (h.device ?? '').isEmpty || h.device == here) return null;
     final ago = (now ?? DateTime.now()).difference(h.updated);
     return ago > within || ago < const Duration(minutes: -5) ? null : h; // a clock a bit ahead is fine
   }
@@ -520,7 +552,9 @@ class Library extends ChangeNotifier {
         position: position,
         duration: duration,
         updated: DateTime.fromMillisecondsSinceEpoch(at),
-        device: device ?? deviceName,
+        // None for a browser, which has no name: an empty one was lost by the TV, and the two sent
+        // each other the library for ever
+        device: device ?? (deviceName.isEmpty ? null : deviceName),
       ),
     );
     _trim();
@@ -579,6 +613,7 @@ class Library extends ChangeNotifier {
   Future<void> _save({bool quiet = false}) async {
     _sort();
     if (!quiet) notifyListeners();
+    if (_dropped.contains(playlistId)) return; // its playlist was deleted
     await saveOrFlag(
       (await SharedPreferences.getInstance()).setString(_prefKey(playlistId, profileId), jsonEncode(toJson())),
     );

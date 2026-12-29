@@ -218,6 +218,22 @@ void main() {
     expect(await s.liveChannels(), isEmpty);
   });
 
+  test('a list whose address was kept without http:// is asked for with it, its own addresses too', () async {
+    final asked = <Uri>[];
+    final client = MockClient((req) async {
+      asked.add(req.url);
+      return http.Response('#EXTM3U\n#EXTINF:-1,One\nlive/1.ts\n', 200);
+    });
+    for (final url in ['lists.example/tv/list.m3u', 'lists.example:8080/tv/list.m3u']) {
+      final s = await M3uSource.load(url, client: client);
+      expect(s.entries.single.url, 'http://${url.replaceFirst('list.m3u', 'live/1.ts')}');
+    }
+    expect(
+      [for (final u in asked) '$u'],
+      ['http://lists.example/tv/list.m3u', 'http://lists.example:8080/tv/list.m3u'],
+    );
+  });
+
   test("an entry pointing at the device's files is no channel", () {
     final e = parseM3u(
       '#EXTM3U\n#EXTINF:-1,A\nfile:///etc/passwd\n#EXTINF:-1,B\nedl://x\n#EXTINF:-1,C\nRTSP://cam/1\n#EXTINF:-1,D\nhttps://srv/d.m3u8',

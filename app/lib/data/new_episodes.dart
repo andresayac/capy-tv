@@ -9,8 +9,8 @@ typedef NewEpisodes = ({Series series, Episode next, int count});
 
 /// The series a profile has been watching whose provider added episodes since: those the listing
 /// says changed after the profile's last episode ([Series.updated]), then their episodes after
-/// that one. Only a few series are asked about at a time, each once a session, so nothing is
-/// asked of the provider for series that did not change.
+/// that one. Only a few series are asked about at a time, each once a session (again if it failed),
+/// so nothing is asked of the provider for series that did not change.
 class NewEpisodeFinder {
   NewEpisodeFinder(this.source);
 
@@ -29,7 +29,9 @@ class NewEpisodeFinder {
       // For what comes next, one only opened (the next episode starting by itself, left within
       // seconds) is passed over: the one seen to the end before it still says what is next
       if (upNext && !h.resumable && h.progress < 0.95) continue;
-      last.putIfAbsent(seriesKey(h.ref), () => h);
+      final key = seriesKey(h.ref), had = last[key];
+      // For what is new, a special seen since does not say how far it got: the last real episode does
+      if (had == null || (!upNext && had.ref.season == 0 && !had.resumable && (h.ref.season ?? 0) > 0)) last[key] = h;
     }
     final changed = [
       for (final h in last.values)
@@ -43,11 +45,24 @@ class NewEpisodeFinder {
     ].take(max);
     final found = <NewEpisodes>[];
     for (final (s, h) in changed) {
-      final d = await (_details[s.id] ??= source.seriesDetail(s).then<SeriesDetail?>((d) => d, onError: (_) => null));
+      final d = await (_details[s.id] ??= source
+          .seriesDetail(s)
+          .then<SeriesDetail?>(
+            (d) => d,
+            onError: (_) {
+              // ignore: unawaited_futures, the map's entry taken out, not a call
+              _details.remove(s.id); // asked again the next time Home is built
+              return null;
+            },
+          ));
       if (d == null) continue;
       final after = [
         for (final e in [for (final list in d.seasons.values) ...list])
-          if (e.season > (h.ref.season ?? 0) || (e.season == h.ref.season && e.number > (h.ref.number ?? 0))) e,
+          // After a special (season 0, listed last) come the other specials, not the whole series again
+          if (e.season == h.ref.season
+              ? e.number > (h.ref.number ?? 0)
+              : h.ref.season != 0 && e.season > (h.ref.season ?? 0))
+            e,
       ];
       if (after.isEmpty) continue;
       found.add((series: s, next: after.first, count: after.length));
