@@ -189,30 +189,31 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    container: debian:12
     timeout-minutes: 45
     defaults:
       run:
         working-directory: app
+        shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Before the checkout, which without git would bring the files and no commit
       - name: Libraries
         working-directory: .
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config liblzma-dev \
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils \
+            binutils clang cmake make ninja-build pkg-config liblzma-dev \
             libgtk-3-dev libmpv-dev libepoxy-dev libsecret-1-dev
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        if: matrix.arch == 'x64'
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Flutter publishes no SDK archive for Linux on ARM: its repository, at the same version, gets
-      # the ARM tools on first run
+      # the tools of the processor it runs on
       - name: Flutter
-        if: matrix.arch == 'arm64'
         working-directory: .
         run: |
+          # The files are of the runner's user, and git reads no commit of another's
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
@@ -232,20 +233,35 @@ jobs:
       - name: Remove the key
         if: always()
         run: rm -f ../.env
-      # An archive keeps the files' permissions
+      # Its own files and Flutter's, which come built
+      - name: Does it need a system newer than Debian 12
+        working-directory: app/build/linux/${{ matrix.arch }}/release/bundle
+        run: |
+          for file in capy_tv lib/*.so; do
+            # None at all in the app's own code
+            needs=$(objdump -T "$file" | { grep -o 'GLIBC_[0-9.]*' || true; } | sort -Vu | tail -n 1)
+            echo "$file: ${needs:-any}"
+            if [ "$(printf '%s\n' "$needs" GLIBC_2.36 | sort -V | tail -n 1)" != GLIBC_2.36 ]; then
+              echo "::error::$file needs $needs, and Debian 12 has GLIBC_2.36"
+              exit 1
+            fi
+          done
       # Opened on a virtual screen, with a session bus and a keyring as on a desktop: it must still be
       # running after a while, and a screenshot of it is kept with the run (not the release)
       - name: Does it open
         working-directory: app/build/linux/${{ matrix.arch }}/release/bundle
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get install -y xvfb imagemagick gnome-keyring dbus-x11
+          apt-get install -y --no-install-recommends xvfb xauth imagemagick gnome-keyring dbus-x11 libgl1-mesa-dri
+          export shot="$GITHUB_WORKSPACE/app/build/linux-start.png"
           dbus-run-session -- bash -ec '
             echo -n desktop | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             xvfb-run -a -s "-screen 0 1280x720x24" bash -ec "
               ./capy_tv & app=\$!
               sleep 25
               if ! kill -0 \$app 2> /dev/null; then echo ::error::The app closed by itself; exit 1; fi
-              import -window root \"$RUNNER_TEMP/linux-start.png\" || true
+              import -window root \"$shot\" || true
               kill \$app
             "
           '
@@ -253,8 +269,9 @@ jobs:
         if: always()
         with:
           name: check-linux-${{ matrix.arch }}-screenshot
-          path: ${{ runner.temp }}/linux-start.png
+          path: app/build/linux-start.png
           if-no-files-found: ignore
+      # An archive keeps the files' permissions
       - name: Package
         run: tar -C build/linux/${{ matrix.arch }}/release/bundle -czf ../CapyTV-linux-${{ matrix.arch }}.tar.gz .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

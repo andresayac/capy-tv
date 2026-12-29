@@ -198,8 +198,8 @@ The release has:
 - the Android APKs (64 and 32 bits);
 - the Windows installer;
 - the Linux builds, `CapyTV-linux-x64.tar.gz` and `CapyTV-linux-arm64.tar.gz`, which need glibc
-  2.38 or later (that of the runners they are built on) and the system's libmpv (`libmpv2` on Debian
-  and Ubuntu);
+  2.36 or later (that of Debian 12, in whose container they are built) and the system's libmpv
+  (`libmpv2` on Debian and Ubuntu);
 - the macOS app, `CapyTV-macos.zip` (experimental, not signed by Apple);
 - the Samsung TV package, `CapyTV.wgt`;
 - `SHA256SUMS.txt`;

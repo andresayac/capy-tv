@@ -49,7 +49,7 @@ Everything in detail: [docs/features.md](docs/features.md) and [docs/player.md](
 | Android phones and tablets (7.0 or later) | APK from [Releases](https://github.com/andresayac/capy-tv/releases) |
 | Android TV, Google TV and Fire TV | The same APK (the 32-bit one for most TV boxes) |
 | Windows 10 and 11 | Installer from [Releases](https://github.com/andresayac/capy-tv/releases) |
-| Linux (x64, and arm64 such as a Raspberry Pi 4 or 5) | `.tar.gz` from [Releases](https://github.com/andresayac/capy-tv/releases); needs `libmpv2` and glibc 2.38 or later (Ubuntu 24.04, Debian 13, Raspberry Pi OS Trixie) |
+| Linux (x64, and arm64 such as a Raspberry Pi 4 or 5) | `.tar.gz` from [Releases](https://github.com/andresayac/capy-tv/releases); needs `libmpv2` and glibc 2.36 or later (Debian 12, Raspberry Pi OS Bookworm, Ubuntu 24.04) |
 | Samsung TVs (Tizen; used on 2020 and 2026 models) | `CapyTV.wgt` from [Releases](https://github.com/andresayac/capy-tv/releases), a web app of its own, installed from a computer: [tizen/README.md](tizen/README.md) |
 | macOS 12 or later (experimental) | `.zip` from [Releases](https://github.com/andresayac/capy-tv/releases), not signed by Apple: [docs/install.md](docs/install.md#macos-experimental) |
 | iOS | Build from source |
