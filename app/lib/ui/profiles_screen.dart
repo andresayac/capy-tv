@@ -513,6 +513,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     } else if (!_locked && p?.hasOwnPin == true) {
       await store.setProfilePin(id, null);
     }
+    // Its playlist may have heard it, and closed all this to open again (HomeScreen)
+    if (mounted && ModalRoute.of(context)?.isCurrent == false) return;
     final open = currentLibrary.value;
     final changed = p != null && (p.showsAdult != (_adult && !_kids) || p.kids != _kids);
     if (mounted && changed && open != null && id == store.current.id) {

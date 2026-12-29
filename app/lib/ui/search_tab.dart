@@ -56,7 +56,7 @@ class _SearchTabState extends State<SearchTab> with AutomaticKeepAliveClientMixi
   void initState() {
     super.initState();
     remoteSearch.addListener(_remote);
-    // Built anew when the lists are updated: from what the desktop title bar still shows
+    // Built now, the first time it is needed: from what is typed in the desktop title bar
     if (remoteSearch.fromTitleBar && remoteSearch.text.isNotEmpty) {
       _query.text = remoteSearch.text;
       _q = SearchQuery(remoteSearch.text);
@@ -151,10 +151,15 @@ class _SearchTabState extends State<SearchTab> with AutomaticKeepAliveClientMixi
                   ),
           ),
           Expanded(
-            child: AsyncView(
-              load: () async => SearchIndex.of(await widget.catalog.load()),
-              loading: const Center(child: ListLoading()),
-              builder: (context, index) => _q.isEmpty ? _start(context, index.data) : _results(context, index),
+            // In each catalog as it comes in: the updated one, one with the list that failed at first
+            child: ValueListenableBuilder(
+              valueListenable: widget.catalog.data,
+              builder: (context, data, _) => AsyncView(
+                key: ValueKey((widget.catalog, data)),
+                load: () async => SearchIndex.of(data ?? await widget.catalog.load()),
+                loading: const Center(child: ListLoading()),
+                builder: (context, index) => _q.isEmpty ? _start(context, index.data) : _results(context, index),
+              ),
             ),
           ),
         ],

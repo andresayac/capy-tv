@@ -74,7 +74,8 @@ final _dateFormats = <String, DateFormat>{};
 /// [skip], which go edge to edge (artwork that minds the cutout itself, such as [HeroCarousel]).
 List<Widget> clearOfCutout(List<Widget> children, {int skip = 0}) => [
   ...children.take(skip),
-  for (final c in children.skip(skip)) SafeArea(top: false, bottom: false, child: c),
+  // Each keeps its key where the list looks for it
+  for (final c in children.skip(skip)) SafeArea(key: c.key, top: false, bottom: false, child: c),
 ];
 
 String errorText(AppLocalizations l, Object error) {

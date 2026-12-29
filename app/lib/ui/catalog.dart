@@ -266,10 +266,28 @@ class _CatalogTabState extends State<CatalogTab> with AutomaticKeepAliveClientMi
   // as it comes into sight rather than all at once with their posters
   late CatalogData? _data = widget.catalog.loaded;
 
+  // In, or in again with a list that had failed: its parts take their place
+  void _listsIn() => setState(() => _data = widget.catalog.loaded);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.catalog.data.addListener(_listsIn);
+  }
+
   @override
   void didUpdateWidget(CatalogTab old) {
     super.didUpdateWidget(old);
-    if (old.catalog != widget.catalog) _data = widget.catalog.loaded;
+    if (old.catalog == widget.catalog) return;
+    old.catalog.data.removeListener(_listsIn);
+    widget.catalog.data.addListener(_listsIn);
+    _data = widget.catalog.loaded;
+  }
+
+  @override
+  void dispose() {
+    widget.catalog.data.removeListener(_listsIn);
+    super.dispose();
   }
 
   bool get _movies => widget.kind == CatalogKind.movies;
@@ -330,13 +348,7 @@ class _CatalogTabState extends State<CatalogTab> with AutomaticKeepAliveClientMi
               return AsyncView<CatalogData>(
                 load: widget.catalog.load,
                 loading: const _HeroSkeleton(),
-                builder: (context, data) {
-                  // In (a retry included): its parts take this place, in the next frame
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && _data == null) setState(() => _data = data);
-                  });
-                  return const _HeroSkeleton();
-                },
+                builder: (context, data) => const _HeroSkeleton(), // in: its parts take this place ([_listsIn])
               );
             }
             final cat = cats[i - top];

@@ -22,13 +22,21 @@ List<Category> liveGroups(AppLocalizations l, Library? lib, ContentSource source
 }
 
 /// The channels of [category]: one of [liveGroups], else the provider's own.
-Future<List<LiveChannel>> liveChannelsIn(ContentSource source, Library? lib, String category) async {
-  final refs = switch (category) {
-    favoriteChannelsGroup => lib?.favorites(MediaKind.live),
-    recentChannelsGroup => lib?.recent(MediaKind.live).take(30).toList(),
-    _ => null,
-  };
-  if (refs == null) return source.liveChannels(category);
+Future<List<LiveChannel>> liveChannelsIn(ContentSource source, Library? lib, String category) async =>
+    switch (groupRefs(lib, category)) {
+      null => source.liveChannels(category),
+      final refs => listedChannels(source, refs),
+    };
+
+/// What [lib] has in [category], one of [liveGroups]; null for a category of the provider's.
+List<MediaRef>? groupRefs(Library? lib, String category) => switch (category) {
+  favoriteChannelsGroup => lib?.favorites(MediaKind.live),
+  recentChannelsGroup => lib?.recent(MediaKind.live).take(30).toList(),
+  _ => null,
+};
+
+/// The channels [refs] are, those the profile may still see.
+List<LiveChannel> listedChannels(ContentSource source, List<MediaRef> refs) {
   // As the list has them (their guide, catch-up and number), else as they were kept
   final listed = currentCatalog.value?.loaded;
   final byId = {for (final c in listed?.live ?? const <LiveChannel>[]) c.id: c};

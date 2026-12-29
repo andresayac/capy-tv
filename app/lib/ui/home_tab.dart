@@ -46,18 +46,22 @@ class HomeTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => StatefulBuilder(
-    // Retry builds it again: a catalog that failed is asked for anew by its next load
-    builder: (context, setState) => FutureBuilder<CatalogData>(
-      future: catalog.load(),
-      // Built again as it scrolls back into view: with what is there from the first frame, not empty
-      // for one frame, which made everything below it jump
-      initialData: catalog.loaded,
-      builder: (context, snap) => _home(
-        context,
-        snap.data,
-        loading: snap.connectionState != ConnectionState.done,
-        error: snap.error,
-        retry: () => setState(() {}),
+    // Retry builds it again: a catalog that failed is asked for anew by its next load. So does a
+    // list that had failed, once it is in
+    builder: (context, setState) => ValueListenableBuilder(
+      valueListenable: catalog.data,
+      builder: (context, _, _) => FutureBuilder<CatalogData>(
+        future: catalog.load(),
+        // Built again as it scrolls back into view: with what is there from the first frame, not empty
+        // for one frame, which made everything below it jump
+        initialData: catalog.loaded,
+        builder: (context, snap) => _home(
+          context,
+          snap.data,
+          loading: snap.connectionState != ConnectionState.done,
+          error: snap.error,
+          retry: () => setState(() {}),
+        ),
       ),
     ),
   );
@@ -85,9 +89,12 @@ class HomeTab extends StatelessWidget {
         key: const PageStorageKey('home'), // keeps its place while another tab is shown
         scrollCacheExtent: listReadAhead,
         padding: const EdgeInsets.only(bottom: 120),
+        // Each row has a key: those above it come and go (the catalog on its way, a favorite, what was
+        // left on another device), and one told by its place would go on with another's titles
         children: clearOfCutout(skip: 1, [
           // What is trending this week and the provider has, trailers playing behind it
           FutureBuilder<CatalogData>(
+            key: const ValueKey('trending'),
             future: catalog.load(),
             // Built again as it scrolls back into view: with what is there from the first frame, not empty
             // for one frame, which made everything below it jump
@@ -157,14 +164,16 @@ class HomeTab extends StatelessWidget {
           // Left half watched on another device a moment ago: go on with it here
           if (away != null)
             ValueListenableBuilder(
+              key: const ValueKey('leftElsewhere'),
               valueListenable: _LeftElsewhere.dismissed,
               builder: (context, dismissed, _) => dismissed.contains(_LeftElsewhere.keyOf(away))
                   ? const SizedBox.shrink()
                   : _LeftElsewhere(entry: away, onPlay: () => playFromLibrary(context, source, away.ref)),
             ),
           if (cont.isNotEmpty) ...[
-            SectionHeader(l.continueWatching),
+            SectionHeader(key: const ValueKey('continueTitle'), l.continueWatching),
             SizedBox(
+              key: const ValueKey('continue'),
               height: isShort(context) ? 156 : 196,
               child: MouseRail(
                 builder: (controller) => ListView.separated(
@@ -192,11 +201,12 @@ class HomeTab extends StatelessWidget {
           // Series this profile follows that have episodes it has not seen
           // The episode after one watched to the end: it is not "Continue watching", which only has
           // those left half way
-          _NewEpisodesRail(source: source, catalog: catalog, upNext: true),
-          _NewEpisodesRail(source: source, catalog: catalog),
-          _ForYou(source: source, catalog: catalog),
+          _NewEpisodesRail(key: const ValueKey('upNext'), source: source, catalog: catalog, upNext: true),
+          _NewEpisodesRail(key: const ValueKey('newEpisodes'), source: source, catalog: catalog),
+          _ForYou(key: const ValueKey('forYou'), source: source, catalog: catalog),
           // This week's top ten movies and series that the provider has, playable right away
           FutureBuilder<CatalogData>(
+            key: const ValueKey('mostWatched'),
             future: catalog.load(),
             // Built again as it scrolls back into view: with what is there from the first frame, not empty
             // for one frame, which made everything below it jump
@@ -229,6 +239,7 @@ class HomeTab extends StatelessWidget {
           // The first rail takes the focus, so a TV remote starts on Home's content
           if (favMovies.isNotEmpty)
             _PosterRail(
+              key: const ValueKey('favoriteMovies'),
               title: l.favoriteMovies,
               refs: favMovies,
               open: (r) => MovieDetailScreen(source: source, movie: r.toMovie()),
@@ -239,6 +250,7 @@ class HomeTab extends StatelessWidget {
             ),
           if (favSeries.isNotEmpty)
             _PosterRail(
+              key: const ValueKey('favoriteSeries'),
               title: l.favoriteSeries,
               refs: favSeries,
               open: (r) => SeriesDetailScreen(source: source, series: r.toSeries()),
@@ -249,6 +261,7 @@ class HomeTab extends StatelessWidget {
             ),
           // What is new, so Home is never empty
           FutureBuilder<CatalogData>(
+            key: const ValueKey('new'),
             future: catalog.load(),
             // Built again as it scrolls back into view: with what is there from the first frame, not empty
             // for one frame, which made everything below it jump
@@ -279,6 +292,7 @@ class HomeTab extends StatelessWidget {
           ),
           if (recent.isNotEmpty)
             _ChannelRail(
+              key: const ValueKey('recentChannels'),
               title: l.recentChannels,
               source: source,
               channels: recent,
@@ -286,6 +300,7 @@ class HomeTab extends StatelessWidget {
             ),
           if (favChannels.isNotEmpty)
             _ChannelRail(
+              key: const ValueKey('favoriteChannels'),
               title: l.favoriteChannels,
               source: source,
               channels: favChannels,
@@ -299,14 +314,14 @@ class HomeTab extends StatelessWidget {
   // Under the list's PageStorageKey every row inside it would keep its scroll offset in that one
   // slot, shared with the list: a row built later would start where another, or the list, was left
   static final _noBucket = PageStorageBucket();
-  static Widget _outOfHomeKey(Widget child) => PageStorage(bucket: _noBucket, child: child);
+  static Widget _outOfHomeKey(Widget child) => PageStorage(key: child.key, bucket: _noBucket, child: child);
 }
 
 /// Titles picked for the profile on screen, with why ([Recommender]): the ones kept show at once,
 /// fresh ones replace them when they are due. Nothing without a service set up, in kids
 /// profiles, or before the profile has watched anything.
 class _ForYou extends StatefulWidget {
-  const _ForYou({required this.source, required this.catalog});
+  const _ForYou({super.key, required this.source, required this.catalog});
 
   final ContentSource source;
   final Catalog catalog;
@@ -404,7 +419,7 @@ class _ForYouState extends State<_ForYou> {
 
 /// The series the profile has been watching that got episodes since ([NewEpisodeFinder]).
 class _NewEpisodesRail extends StatefulWidget {
-  const _NewEpisodesRail({required this.source, required this.catalog, this.upNext = false});
+  const _NewEpisodesRail({super.key, required this.source, required this.catalog, this.upNext = false});
 
   final ContentSource source;
   final Catalog catalog;
@@ -425,21 +440,36 @@ class _NewEpisodesRailState extends State<_NewEpisodesRail> {
 
   List<NewEpisodes> _found = const [];
   Library? _library;
+  Object? _seen; // the episodes watched that [_found] was worked out from
+  var _turn = 0; // of the last [_load]: an earlier one that ends later is out of date
+
+  /// What tells that an episode was watched, or the history cleared.
+  static Object _episodesOf(Library library) {
+    final episodes = library.history.where((h) => h.ref.kind == MediaKind.episode);
+    final last = episodes.firstOrNull;
+    return (library.clearedAt, episodes.length, last?.ref.id, last?.updated);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final library = LibraryScope.maybeOf(context);
-    if (library == null || library == _library) return;
+    if (library == null) return;
+    final seen = _episodesOf(library);
+    if (library == _library && seen == _seen) return;
+    // One just watched: the row stays as it was until the new answer comes
+    if (library != _library) _found = _shown[library]?[widget.upNext] ?? const [];
     _library = library;
-    _found = _shown[library]?[widget.upNext] ?? const [];
+    _seen = seen;
     _load(library);
   }
 
   Future<void> _load(Library library) async {
+    final turn = ++_turn;
     final finder = _NewEpisodesRail._finders[widget.catalog] ??= NewEpisodeFinder(widget.source);
     try {
       final found = await finder.find(library, await widget.catalog.load(), upNext: widget.upNext);
+      if (turn != _turn) return;
       (_shown[library] ??= {})[widget.upNext] = found;
       if (mounted) setState(() => _found = found);
     } on Object catch (e) {
@@ -786,7 +816,13 @@ class _ContinueCard extends StatelessWidget {
 }
 
 class _ChannelRail extends StatelessWidget {
-  const _ChannelRail({required this.title, required this.source, required this.channels, this.autofocus = false});
+  const _ChannelRail({
+    super.key,
+    required this.title,
+    required this.source,
+    required this.channels,
+    this.autofocus = false,
+  });
 
   final String title;
   final ContentSource source;
@@ -849,6 +885,7 @@ class _ChannelRail extends StatelessWidget {
 
 class _PosterRail extends StatelessWidget {
   const _PosterRail({
+    super.key,
     required this.title,
     required this.refs,
     required this.open,

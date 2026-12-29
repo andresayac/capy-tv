@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
@@ -16,14 +17,39 @@ class Catalog {
   Future<CatalogData>? _data;
 
   /// The catalog once loaded, for what cannot wait for it (a play button and its other versions).
-  CatalogData? loaded;
+  CatalogData? get loaded => data.value;
+  set loaded(CatalogData? d) => data.value = d;
 
-  /// When a catalog that came with a list missing may be asked for again.
+  /// [loaded], for the screens that stay open to hear of it: a list that failed at first comes in
+  /// later, in a new [CatalogData].
+  final data = ValueNotifier<CatalogData?>(null);
+
+  /// When a catalog that came with a list missing may be asked for again, and what asks by itself
+  /// then: someone in Search all along loads nothing.
   DateTime? _retryAt;
+  Timer? _retry;
+  var _closed = false;
 
   /// How long a catalog with a list missing is kept before that list is asked for again: screens
   /// load it as they are drawn, and each would ask the panel anew.
   static var retryAfter = const Duration(minutes: 5);
+
+  /// Its playlist was left, or updated: it no longer asks for a list missing by itself.
+  void close() {
+    _closed = true;
+    _retry?.cancel();
+  }
+
+  void _retryLater() {
+    _retryAt = DateTime.now().add(retryAfter);
+    _retry?.cancel();
+    if (_closed) return;
+    _retry = Timer(retryAfter, () {
+      if (_retryAt == null) return; // a screen has asked meanwhile
+      _retryAt = DateTime(0);
+      load().then((_) {}, onError: (Object _) {});
+    });
+  }
 
   Future<CatalogData> load() {
     if (_retryAt case final at? when !DateTime.now().isBefore(at)) {
@@ -33,13 +59,18 @@ class Catalog {
     late final Future<CatalogData> loading;
     return loading = _data ??= () async {
       // One failing list (e.g. a panel without series) must not break the others, but it is not
-      // kept for good either: a while later, the next load asks for it again
+      // kept for good either: a while later it is asked for again. Failing then, what there was stays
+      final had = loaded;
       Object? error;
-      Future<List<T>> safe<T>(Future<List<T>> f) => f.catchError((Object e) {
+      Future<List<T>> safe<T>(Future<List<T>> f, List<T>? before) => f.catchError((Object e) {
         error ??= e;
-        return <T>[];
+        return before ?? <T>[];
       });
-      final r = await Future.wait([safe(source.liveChannels()), safe(source.movies()), safe(source.series())]);
+      final r = await Future.wait([
+        safe(source.liveChannels(), had?.live),
+        safe(source.movies(), had?.movies),
+        safe(source.series(), had?.series),
+      ]);
       if (r.every((l) => l.isEmpty) && error != null) {
         if (_data == loading) _data = null; // nothing came: Retry asks again at once
         throw error!;
@@ -49,7 +80,16 @@ class Catalog {
         final CombinedSource c => c.missesLists,
         _ => false,
       };
-      if ((error != null || missing) && _data == loading) _retryAt = DateTime.now().add(retryAfter);
+      final short = error != null || missing;
+      if (short && _data == loading) _retryLater();
+      // Still without it: the catalog there was, not another like it for every screen to draw anew
+      if (short &&
+          had != null &&
+          r[0].length == had.live.length &&
+          r[1].length == had.movies.length &&
+          r[2].length == had.series.length) {
+        return had;
+      }
       final movies = r[1] as List<Movie>, series = r[2] as List<Series>;
       // Which items are versions of one title: off the UI thread when there are a lot of names
       final names = [

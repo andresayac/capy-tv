@@ -106,7 +106,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     remoteSearch.addListener(_showSearch);
     castRequest.addListener(_onCast);
     AppUpdate.available.addListener(_offerUpdate);
-    ProfileStore.instance.addListener(_profileGone);
+    ProfileStore.instance.addListener(_profileChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _onCast(); // one that opened this playlist
       _offerUpdate(); // found before Home opened
@@ -132,15 +132,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // two do not compete for a modest device's memory and cores. The UI fills in when it arrives
     unawaited(
       catalogDone.whenComplete(() {
-        if (!mounted) return;
-        widget.source.guide().then(
-          (g) {
-            if (mounted) _guide.value = currentGuide.value = g;
-          },
-          onError: (Object _) {
-            if (mounted) _guide.value = EpgGuide.failed; // no longer on its way: the guide says so
-          },
-        );
+        if (mounted) _loadGuide(widget.source);
       }),
     );
   }
@@ -156,14 +148,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// The guide of [source], for every screen of this playlist. One that comes once an update has
+  /// brought other lists only counts while there is none.
+  Future<void> _loadGuide(ContentSource source) async {
+    try {
+      final guide = await source.guide();
+      if (!mounted || (source != _source && !identical(_guide.value, EpgGuide.loading))) return;
+      _guide.value = currentGuide.value = guide;
+    } on Object {
+      // No longer on its way: the guide says so. One there was before an update stays
+      if (mounted && identical(_guide.value, EpgGuide.loading)) _guide.value = EpgGuide.failed;
+    }
+  }
+
+  /// The guide once more, after it could not be downloaded.
+  void _retryGuide() {
+    _guide.value = EpgGuide.loading;
+    unawaited(_loadGuide(_source));
+  }
+
   /// Something another device sent to play here, in this playlist: whatever is open over Home
   /// closes, and it plays from where it was there.
-  void _onCast() {
+  Future<void> _onCast() async {
     final r = castRequest.value;
     if (r == null || r.playlistId != widget.playlist.id || !mounted) return;
     castRequest.value = null;
+    final turn = ++_casts;
     // Sent a while ago, it waited behind "Who's watching?": this may be someone else
     if (DateTime.now().difference(r.at) > SyncService.castFor) return;
+    // Opened for it, or being updated, its lists are on their way, and only they say what this
+    // profile may see
+    if (_source.hideAdult && _catalog.loaded == null) {
+      Object? error;
+      try {
+        await _catalog.load();
+      } on Object catch (e) {
+        error = e;
+      }
+      if (!mounted || turn != _casts) return; // left, or something else was sent
+      if (error != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorText(context.l10n, error))));
+        return;
+      }
+    }
     if (!libraryShows(r.ref, _catalog.loaded, _source)) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.castNotAllowed)));
       return;
@@ -174,8 +201,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (r.from.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.sentFrom(r.from))));
     }
-    playFromLibrary(context, _source, r.ref, from: r.position);
+    unawaited(playFromLibrary(context, _source, r.ref, from: r.position));
   }
+
+  var _casts = 0; // what was sent here so far: one that waits for the lists gives way to the next
 
   /// A newer app on the account's sync server: offered when nothing is open over Home (never over
   /// the player), once a day at most. Settings has it all along.
@@ -225,6 +254,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// and channels are new.
   Future<({int movies, int series, int channels})> _refresh() => _refreshing ??= () async {
     _updating.value = true;
+    Catalog? fresh;
     try {
       // Of the old lists, only what tells what is new: the lists themselves need not stay
       final had = await () async {
@@ -244,9 +274,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       _incoming = source;
       if (!mounted) throw StateError('closed');
-      final catalog = Catalog(source);
+      final catalog = fresh = Catalog(source);
       void showNew() {
+        _catalog.close();
+        final focused = FocusManager.instance.primaryFocus?.context;
         setState(() {
+          _held = focused != null && focused.mounted && focused.findAncestorWidgetOfExactType<_SideNav>() != null;
           _source = source;
           _catalog = catalog;
           _generation++;
@@ -277,15 +310,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         channels: {for (final c in data.live) c.id}.difference(had.channels).length,
       );
       if (!mounted) return news;
+      final focused = FocusManager.instance.primaryFocus;
+      final inTab = focused == null || focused is FocusScopeNode || _scopes[_tab].hasFocus;
       if (!lowMemory) showNew();
-      unawaited(
-        source.guide().then((g) {
-          if (mounted) _guide.value = currentGuide.value = g;
-        }, onError: (Object _) {}),
-      );
-      _select(_tab); // what had the remote's focus is gone: the tab's first item gets it
+      unawaited(_loadGuide(source));
+      // What had the remote's focus is gone: the tab's first item gets it. Not from the side menu,
+      // which is as it was
+      if (inTab) _select(_tab);
       return news;
     } finally {
+      if (fresh != _catalog) fresh?.close(); // it did not come to be shown
       _refreshing = null;
       // One that did not take the old one's place is for nobody: without this it would go on
       // asking a panel that is down for its login
@@ -295,14 +329,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }();
 
-  /// The profile this playlist was opened for.
-  final _profile = ProfileStore.instance.current.id;
+  /// The profile this playlist was opened for, as it was then.
+  final _profile = ProfileStore.instance.current;
+  var _reopening = false;
 
   /// Deleted on another device (by sync) while its playlist is open here: the playlist closes, as
-  /// when it is deleted here, so nothing more is saved for it; whoever is here picks again.
-  void _profileGone() {
-    if (!mounted || ProfileStore.instance.profiles.any((p) => p.id == _profile)) return;
+  /// when it is deleted here, so nothing more is saved for it; whoever is here picks again. Made a
+  /// kids one, or allowed or not adult content, there or here: what is open was listed for it as it
+  /// was, and opens again.
+  void _profileChanged() {
+    final store = ProfileStore.instance;
+    if (!mounted || _reopening) return;
+    final p = store.profiles.where((p) => p.id == _profile.id).firstOrNull;
+    if (p == null) return Navigator.of(context).popUntil((r) => r.isFirst);
+    if ((p.kids == _profile.kids && p.showsAdult == _profile.showsAdult) || store.current.id != p.id) return;
+    _reopening = true;
+    reopenAfterProfile.value = widget.playlist.id;
     Navigator.of(context).popUntil((r) => r.isFirst);
+    unawaited(store.select(p.id));
   }
 
   @override
@@ -315,12 +359,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     castRequest.removeListener(_onCast);
     AppUpdate.available.removeListener(_offerUpdate);
-    ProfileStore.instance.removeListener(_profileGone);
+    ProfileStore.instance.removeListener(_profileChanged);
     if (currentCatalog.value == _catalog) currentCatalog.value = null;
     if (currentGuide.value == _guide.value) currentGuide.value = null;
     if (currentAiring.value == Airing.of(_source)) currentAiring.value = null;
     if (openPlaylist.value == _inTitleBar) openPlaylist.value = null;
     remoteSearch.removeListener(_showSearch);
+    _catalog.close();
     _updating.dispose();
     _guide.dispose();
     for (final s in _scopes) {
@@ -372,10 +417,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_tab != HomeTab.search) setState(() => _tab = HomeTab.search);
   }
 
+  /// The tabs were built anew with the remote on the side menu: what takes the focus as it comes in
+  /// (the first title, the hero's Play) leaves it there, until it goes into the tab.
+  var _held = false;
+
   /// Shows tab [i] and moves the focus into it: back to what was focused there before, or its
   /// first item. Without this a remote would stay on the button that switched tabs, now hidden.
   void _select(int i) {
-    setState(() => _tab = i);
+    setState(() {
+      _tab = i;
+      _held = false;
+    });
     // Touch users need no focus, and focusing a search field would pop the keyboard up
     if (FocusManager.instance.highlightMode != FocusHighlightMode.traditional) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -386,17 +438,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  /// Into tab [i]: back to what was focused there, or where it starts.
+  /// Into tab [i]: back to what was focused there, or where it starts. With nothing in it to focus
+  /// (a playlist with no series, a list on its way) the remote is on the tab's item in the side
+  /// menu; what comes in takes it from there, or Right does.
   void _focusTab(int i) {
     final scope = _scopes[i];
     if (scope.focusedChild != null) {
       scope.focusedChild!.requestFocus();
-    } else if (i == HomeTab.live && _liveEntry?.context != null) {
+    } else if (i == HomeTab.live && _liveEntry?.context?.mounted == true) {
       _liveEntry!.requestFocus();
+    } else if (scope.traversalDescendants.isEmpty && _navNodes[i].context?.mounted == true) {
+      _navNodes[i].requestFocus();
     } else {
       scope.requestFocus();
       scope.nextFocus();
     }
+  }
+
+  /// Left with the remote on nothing in the tab, as what it was on went (the last title of a list):
+  /// the side menu, which Flutter would not look for outside the tab.
+  KeyEventResult _leftOfNothing(KeyEvent e) {
+    final menu = _navNodes[_tab];
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
+    if (!_scopes[_tab].hasPrimaryFocus || menu.context?.mounted != true) return KeyEventResult.ignored;
+    menu.requestFocus();
+    return KeyEventResult.handled;
   }
 
   List<Widget>? _bodies;
@@ -419,7 +485,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       CatalogTab(kind: CatalogKind.movies, source: _source, catalog: _catalog),
       CatalogTab(kind: CatalogKind.series, source: _source, catalog: _catalog),
-      LiveTab(source: _source, guide: _guide, onEntry: (n) => _liveEntry = n),
+      LiveTab(source: _source, guide: _guide, onEntry: (n) => _liveEntry = n, onRetryGuide: _retryGuide),
       SearchTab(catalog: _catalog, guide: _guide),
     ];
   }
@@ -444,25 +510,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ];
     _visited.add(_tab);
     // The key keeps every tab's state when the layout switches (window resized, tablet rotated)
-    final body = IndexedStack(
+    final body = Focus(
       key: _bodyKey,
-      index: _tab,
-      children: [
-        for (final (i, t) in tabs.indexed)
-          ExcludeFocus(
-            excluding: i != _tab,
-            // Tabs out of sight neither animate nor play trailers
-            child: TickerMode(
-              enabled: i == _tab,
-              child: FocusScope(
-                node: _scopes[i],
-                child: _visited.contains(i)
-                    ? KeyedSubtree(key: ValueKey(_generation), child: t.body)
-                    : const SizedBox.shrink(),
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, e) => _leftOfNothing(e),
+      child: IndexedStack(
+        index: _tab,
+        children: [
+          for (final (i, t) in tabs.indexed)
+            ExcludeFocus(
+              // Search is not built anew, and its field has to take a tap
+              excluding: i != _tab || (_held && i != HomeTab.search),
+              // Tabs out of sight neither animate nor play trailers
+              child: TickerMode(
+                enabled: i == _tab,
+                child: FocusScope(
+                  node: _scopes[i],
+                  child: _visited.contains(i)
+                      // Not Search, which takes the new lists as it is: what is typed in it, and the
+                      // keyboard, stay
+                      ? KeyedSubtree(key: ValueKey(i == HomeTab.search ? 0 : _generation), child: t.body)
+                      : const SizedBox.shrink(),
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
     // Back from another tab goes to Home; from Home, with the only playlist there is (opened by
     // itself at start), it asks before leaving: the screen behind is one never seen
@@ -500,7 +574,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       focusNodes: _navNodes,
                       selected: _tab,
                       onSelected: _select,
-                      onEnterContent: () => _focusTab(_tab),
+                      onEnterContent: () => _held ? _select(_tab) : _focusTab(_tab),
+                      onLeave: () => _held ? setState(() => _held = false) : null,
                       onAccount: _openAccount,
                       accountLabel: l.settings,
                     ),
@@ -565,6 +640,7 @@ class _SideNav extends StatefulWidget {
     required this.selected,
     required this.onSelected,
     required this.onEnterContent,
+    required this.onLeave,
     required this.onAccount,
     required this.accountLabel,
   });
@@ -574,6 +650,7 @@ class _SideNav extends StatefulWidget {
   final int selected;
   final ValueChanged<int> onSelected;
   final VoidCallback onEnterContent; // Right: back to where the focus was in the content
+  final VoidCallback onLeave; // the remote is elsewhere, however it went
   final VoidCallback onAccount;
   final String accountLabel;
 
@@ -595,12 +672,13 @@ class _SideNav extends StatefulWidget {
 
 class _SideNavState extends State<_SideNav> {
   var _open = false;
-  final _settings = FocusNode(debugLabel: 'Settings');
-  var _fromSettings = false; // Settings opened from here: back from it, the focus stays on it
+  final _settings = FocusNode(debugLabel: 'Settings'), _cast = FocusNode(debugLabel: 'Cast');
+  FocusNode? _opened; // the item that opened a screen (Settings, the cast): back from it, the focus stays on it
 
   @override
   void dispose() {
     _settings.dispose();
+    _cast.dispose();
     super.dispose();
   }
 
@@ -616,10 +694,11 @@ class _SideNavState extends State<_SideNav> {
     },
     onFocusChange: (inside) {
       // Coming in from the content, the remote lands on the current section, not on whichever
-      // item happens to be level with where it left; back from Settings, on Settings
+      // item happens to be level with where it left; back from a screen opened here, on its item
+      if (!inside) widget.onLeave();
       final nodes = widget.focusNodes;
-      if (inside && _fromSettings && _settings.hasPrimaryFocus) {
-        _fromSettings = false;
+      if (inside && (_opened?.hasPrimaryFocus ?? false)) {
+        _opened = null;
       } else if (inside && !nodes[widget.selected].hasPrimaryFocus) {
         nodes[widget.selected].requestFocus();
       }
@@ -683,15 +762,17 @@ class _SideNavState extends State<_SideNav> {
                         : Padding(
                             padding: inset.copyWith(top: 4, bottom: 4),
                             child: _NavItem(
+                              focusNode: _cast,
                               icon: Icons.cast_connected_rounded,
                               label: cast.device.name,
                               selected: false,
                               iconOnly: short,
                               named: open,
                               dense: low,
-                              onTap: () =>
-                                  Navigator.of(context)
-                                      .push(MaterialPageRoute<void>(builder: (_) => const CastScreen())),
+                              onTap: () {
+                                _opened = _cast;
+                                Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CastScreen()));
+                              },
                             ),
                           ),
                   ),
@@ -706,7 +787,7 @@ class _SideNavState extends State<_SideNav> {
                       named: open,
                       dense: low,
                       onTap: () {
-                        _fromSettings = true;
+                        _opened = _settings;
                         widget.onAccount();
                       },
                     ),
@@ -835,13 +916,16 @@ class _NavItem extends StatelessWidget {
 
 /// Live TV: categories on the left (or as chips on phones) and the channels of the selected one.
 class LiveTab extends StatefulWidget {
-  const LiveTab({super.key, required this.source, required this.guide, this.onEntry});
+  const LiveTab({super.key, required this.source, required this.guide, this.onEntry, this.onRetryGuide});
 
   final ContentSource source;
   final ValueNotifier<EpgGuide> guide;
 
   /// Reports the selected category's focus node: where a remote enters the tab.
   final ValueChanged<FocusNode>? onEntry;
+
+  /// Asks for the guide again, once it failed (see [GuideScreen.onRetry]).
+  final VoidCallback? onRetryGuide;
 
   @override
   State<LiveTab> createState() => _LiveTabState();
@@ -867,23 +951,106 @@ class _LiveTabState extends State<LiveTab> with AutomaticKeepAliveClientMixin {
     final left = box.localToGlobal(Offset.zero).dx;
     // Within a channel's width of the grid's left edge: the first column
     if (focused.rect.left - left > focused.rect.width * 0.6) return KeyEventResult.ignored;
-    _focusOf(selected).requestFocus();
+    _showCategory(selected, focus: true);
     return KeyEventResult.handled;
+  }
+
+  final _categoryList = ScrollController();
+  List<Category> _cats = const []; // in the list, as last built
+  String? _inView; // the category it was last scrolled to
+
+  /// Brings category [id] into view in the list beside the channels, and with [focus] the remote onto
+  /// it. The list builds only the rows near those on screen: a row further away is scrolled near
+  /// first, as far as those built say it is, and is there in the next frame, or the one after.
+  void _showCategory(String id, {bool focus = false, int tries = 4}) {
+    bool built(String id) => _rowFocus[id]?.context?.mounted ?? false;
+    if (built(id)) {
+      final row = _rowFocus[id]!;
+      for (final side in [
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ]) {
+        Scrollable.ensureVisible(row.context!, alignmentPolicy: side);
+      }
+      if (focus) row.requestFocus();
+      return;
+    }
+    final to = _cats.indexWhere((c) => c.id == id);
+    final near = [
+      for (final (i, c) in _cats.indexed)
+        if (built(c.id)) (i, _rowFocus[c.id]!.rect),
+    ];
+    if (tries == 0 || to < 0 || near.length < 2 || !_categoryList.hasClients) return;
+    final (first, last) = (near.first, near.last);
+    final rowHeight = (last.$2.top - first.$2.top) / (last.$1 - first.$1);
+    final from = to < first.$1 ? first : last;
+    final box = _categoryList.position.context.storageContext.findRenderObject()! as RenderBox;
+    // Where its row would be, in the middle of the list
+    final away = from.$2.top + (to - from.$1) * rowHeight - box.localToGlobal(Offset(0, box.size.height / 2)).dy;
+    final p = _categoryList.position;
+    p.jumpTo((p.pixels + away).clamp(p.minScrollExtent, p.maxScrollExtent));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _showCategory(id, focus: focus, tries: tries - 1);
+    });
   }
 
   @override
   bool get wantKeepAlive => true;
 
+  // The lists open: the app's own groups say more of their channels once they are in
+  final _catalog = currentCatalog.value;
+
+  void _listsIn() => setState(() {});
+
   @override
   void initState() {
     super.initState();
-    // Keeps "on now" and its progress bar current
-    _tick = Timer.periodic(const Duration(minutes: 1), (_) => mounted ? setState(() {}) : null);
+    _catalog?.data.addListener(_listsIn);
+    // Keeps "on now" and its progress bar current, while someone sees them: coming back into sight
+    // draws them anew
+    _tick = Timer.periodic(const Duration(minutes: 1), (_) => mounted && _inSight ? setState(() {}) : null);
+  }
+
+  var _inSight = true;
+  var _otherTab = false; // out of sight behind another tab, not under a player or a page
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inSight = TickerMode.valuesOf(context).enabled;
+    if (inSight == _inSight) return;
+    _inSight = inSight;
+    if (!inSight) {
+      _otherTab = ModalRoute.of(context)?.isCurrent ?? true;
+    } else if (_otherTab) {
+      _group = null;
+    }
+  }
+
+  // The app's own group on screen, with what was in it when it was chosen or the tab came back into
+  // sight: a favorite taken off in its sheet, or the channel just watched, now the latest, would
+  // move the others from under the remote
+  ({String id, List<MediaRef> refs, CatalogData? listed, List<LiveChannel> channels})? _group;
+
+  /// The channels of [id], one of the app's own groups; null for a category of the provider's.
+  List<LiveChannel>? _groupChannels(Library? lib, String id) {
+    final listed = currentCatalog.value?.loaded;
+    if (_group case final g? when g.id == id && g.listed == listed) return g.channels;
+    final refs = switch (_group) {
+      final g? when g.id == id => g.refs,
+      _ => groupRefs(lib, id),
+    };
+    if (refs == null) return null;
+    final channels = listedChannels(widget.source, refs);
+    _group = (id: id, refs: refs, listed: listed, channels: channels);
+    return channels;
   }
 
   @override
   void dispose() {
     _tick?.cancel();
+    _catalog?.data.removeListener(_listsIn);
+    _categoryList.dispose();
     for (final n in _rowFocus.values) {
       n.dispose();
     }
@@ -892,15 +1059,23 @@ class _LiveTabState extends State<LiveTab> with AutomaticKeepAliveClientMixin {
 
   /// [id] on screen, and where Live TV opens next time in this playlist, for this profile.
   void _choose(String id) {
-    setState(() => _selected = id);
+    setState(() {
+      _selected = id;
+      _group = null;
+    });
     final lib = LibraryScope.maybeOf(context);
     if (lib != null) SettingsScope.maybeOf(context)?.keepLiveCategory(lib.playlistId, lib.profileId, id);
   }
 
   void _openGuide(List<Category> cats, String selected) => Navigator.of(context).push(
     MaterialPageRoute(
-      builder: (_) =>
-          GuideScreen(source: widget.source, guide: widget.guide, categories: cats, initialCategory: selected),
+      builder: (_) => GuideScreen(
+        source: widget.source,
+        guide: widget.guide,
+        categories: cats,
+        initialCategory: selected,
+        onRetry: widget.onRetryGuide,
+      ),
     ),
   );
 
@@ -949,19 +1124,23 @@ class _LiveTabState extends State<LiveTab> with AutomaticKeepAliveClientMixin {
                 _ => cats.first.id,
               };
               if (wide) widget.onEntry?.call(_focusOf(selected));
+              Widget listOf(BuildContext context, List<LiveChannel> list) => ValueListenableBuilder<EpgGuide>(
+                valueListenable: widget.guide,
+                builder: (context, guide, _) => wide
+                    ? _ChannelGrid(source: widget.source, channels: list, guide: guide)
+                    : _ChannelList(source: widget.source, channels: list, guide: guide),
+              );
               final channels = KeyedSubtree(
                 key: ValueKey(selected),
-                child: AsyncView<List<LiveChannel>>(
-                  load: () => liveChannelsIn(widget.source, lib, selected),
-                  isEmpty: (l) => l.isEmpty,
-                  loading: const Center(child: ListLoading()),
-                  builder: (context, list) => ValueListenableBuilder<EpgGuide>(
-                    valueListenable: widget.guide,
-                    builder: (context, guide, _) => wide
-                        ? _ChannelGrid(source: widget.source, channels: list, guide: guide)
-                        : _ChannelList(source: widget.source, channels: list, guide: guide),
+                child: switch (_groupChannels(lib, selected)) {
+                  final own? => listOf(context, own),
+                  null => AsyncView<List<LiveChannel>>(
+                    load: () => widget.source.liveChannels(selected),
+                    isEmpty: (l) => l.isEmpty,
+                    loading: const Center(child: ListLoading()),
+                    builder: listOf,
                   ),
-                ),
+                },
               );
               if (!wide) {
                 return Column(
@@ -990,6 +1169,12 @@ class _LiveTabState extends State<LiveTab> with AutomaticKeepAliveClientMixin {
                   ],
                 );
               }
+              // The one Live TV opens on, the last watched, may be far down the list
+              _cats = cats;
+              if (_inView != selected) {
+                _inView = selected;
+                WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _showCategory(selected) : null);
+              }
               return Row(
                 children: [
                   SizedBox(
@@ -1003,6 +1188,7 @@ class _LiveTabState extends State<LiveTab> with AutomaticKeepAliveClientMixin {
                         ),
                         Expanded(
                           child: ListView(
+                            controller: _categoryList,
                             padding: const EdgeInsets.fromLTRB(16, 0, 8, 20),
                             children: [
                               for (final c in cats)
@@ -1088,6 +1274,11 @@ class _CategoryRow extends StatelessWidget {
   );
 }
 
+/// What is on now on [c]: the guide's, or the provider's for this channel alone, which is not asked
+/// while nobody sees it (another tab on screen, the player over it).
+EpgEntry? _onNow(BuildContext context, ContentSource source, LiveChannel c, EpgGuide guide) =>
+    TickerMode.valuesOf(context).enabled ? Airing.of(source).now(c, guide) : guide.nowOn(c.epgId);
+
 class _ChannelGrid extends StatelessWidget {
   const _ChannelGrid({required this.source, required this.channels, required this.guide});
 
@@ -1152,11 +1343,10 @@ class _ChannelGrid extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                // What is on: the guide's, or the provider's for this channel alone (Airing)
                 ListenableBuilder(
                   listenable: Airing.of(source),
                   builder: (context, _) {
-                    final now = Airing.of(source).now(c, guide);
+                    final now = _onNow(context, source, c, guide);
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1214,7 +1404,6 @@ class _ChannelList extends StatelessWidget {
                 ),
                 const SizedBox(width: 14),
                 Expanded(
-                  // What is on: the guide's, or the provider's for this channel alone (Airing)
                   child: ListenableBuilder(
                     listenable: Airing.of(source),
                     builder: (context, _) => Column(
@@ -1226,7 +1415,7 @@ class _ChannelList extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                        if (Airing.of(source).now(c, guide) case final now?)
+                        if (_onNow(context, source, c, guide) case final now?)
                           Padding(padding: const EdgeInsets.only(top: 4), child: NowOnAir(now))
                         else if (c.hasArchive)
                           Text(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../data/airing.dart';
@@ -173,12 +174,17 @@ class GuideScreen extends StatefulWidget {
     required this.guide,
     required this.categories,
     this.initialCategory,
+    this.onRetry,
   });
 
   final ContentSource source;
-  final ValueNotifier<EpgGuide> guide;
+  final ValueListenable<EpgGuide> guide;
   final List<Category> categories;
   final String? initialCategory;
+
+  /// Asks for the guide once more, after it could not be downloaded. Home does it, whose guide it is:
+  /// it goes on when this screen is left, and every screen has it.
+  final VoidCallback? onRetry;
 
   @override
   State<GuideScreen> createState() => _GuideScreenState();
@@ -186,7 +192,8 @@ class GuideScreen extends StatefulWidget {
 
 class _GuideScreenState extends State<GuideScreen> {
   late String? _category = widget.initialCategory ?? widget.categories.firstOrNull?.id;
-  final _selectedChip = GlobalKey();
+  final _firstChip = GlobalKey(); // of the category the guide opens on
+  late final _first = widget.categories.indexWhere((c) => c.id == _category);
   final _body = ScrollController();
   final _header = ScrollController();
   final _channelList = ScrollController();
@@ -222,20 +229,6 @@ class _GuideScreenState extends State<GuideScreen> {
       }
     });
     if (_body.hasClients) _body.jumpTo(0);
-  }
-
-  /// The guide once more, after it could not be downloaded: Home's, so every screen has it.
-  Future<void> _retryGuide() async {
-    widget.guide.value = EpgGuide.loading;
-    EpgGuide guide;
-    try {
-      guide = await widget.source.guide();
-    } on Object {
-      guide = EpgGuide.failed;
-    }
-    if (!mounted) return; // Home may be gone with it
-    widget.guide.value = guide;
-    if (!identical(guide, EpgGuide.failed)) currentGuide.value = guide;
   }
 
   /// Moves the grid [hours] later (earlier when negative), as far as the day on screen goes.
@@ -274,7 +267,7 @@ class _GuideScreenState extends State<GuideScreen> {
     _channelList.addListener(() => _follow(_channelList, _rowList));
     // Bring the current category chip into view (it may be far down a long list)
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final chip = _selectedChip.currentContext;
+      final chip = _firstChip.currentContext;
       if (chip != null) Scrollable.ensureVisible(chip, alignment: 0.05);
     });
     _tick = Timer.periodic(const Duration(minutes: 1), (_) => mounted ? setState(() {}) : null);
@@ -293,6 +286,39 @@ class _GuideScreenState extends State<GuideScreen> {
     // One list each (not while a category's lists replace the previous ones)
     if (from.positions.length != 1 || to.positions.length != 1) return;
     if ((to.offset - from.offset).abs() > 0.5) to.jumpTo(from.offset);
+  }
+
+  // The chips of the categories not chosen, by their place, kept as they are: a provider may have
+  // hundreds, all of them built (see chipRow), and the guide is drawn anew each minute, for another
+  // day and for another category
+  final _chips = <int, Widget>{};
+  Object? _chipsFor;
+
+  List<Widget> _categoryChips(BuildContext context) {
+    final l = context.l10n;
+    final now = (widget.categories, l);
+    if (_chipsFor != now) {
+      _chipsFor = now;
+      _chips.clear();
+    }
+    Widget chip(int i, Category c, {bool selected = false}) => Padding(
+      key: i == _first ? _firstChip : null,
+      padding: const EdgeInsets.only(right: 8),
+      child: AppChip(
+        autofocus: selected,
+        label: categoryLabel(l, c.name),
+        selected: selected,
+        onTap: () {
+          setState(() => _category = c.id);
+          // Its programmes start again at the beginning: the hours above them too
+          if (_header.hasClients) _header.jumpTo(0);
+        },
+      ),
+    );
+    return [
+      for (final (i, c) in widget.categories.indexed)
+        c.id == _category ? chip(i, c, selected: true) : _chips[i] ??= chip(i, c),
+    ];
   }
 
   double _x(DateTime t) => t.difference(_from).inSeconds / 60 * _pxPerMinute;
@@ -324,23 +350,7 @@ class _GuideScreenState extends State<GuideScreen> {
         IconButton(icon: const Icon(Icons.chevron_right_rounded), tooltip: l.guideLater, onPressed: () => _step(2)),
       ],
     ];
-    final categories = [
-      for (final c in widget.categories)
-        Padding(
-          key: c.id == _category ? _selectedChip : null,
-          padding: const EdgeInsets.only(right: 8),
-          child: AppChip(
-            autofocus: c.id == _category,
-            label: categoryLabel(context.l10n, c.name),
-            selected: c.id == _category,
-            onTap: () {
-              setState(() => _category = c.id);
-              // Its programmes start again at the beginning: the hours above them too
-              if (_header.hasClients) _header.jumpTo(0);
-            },
-          ),
-        ),
-    ];
+    final categories = _categoryChips(context);
     // Not a lazy ListView: every chip must exist so the selected one can be scrolled into view
     Widget chipRow(List<Widget> chips) => SizedBox(
       height: chipRowHeight(context),
@@ -421,7 +431,8 @@ class _GuideScreenState extends State<GuideScreen> {
                         const Icon(Icons.cloud_off_rounded, color: AppColors.muted),
                         const SizedBox(width: 12),
                         Expanded(child: Text(l.guideFailed)),
-                        SecondaryButton(icon: Icons.refresh_rounded, label: l.retry, onPressed: _retryGuide),
+                        if (widget.onRetry case final retry?)
+                          SecondaryButton(icon: Icons.refresh_rounded, label: l.retry, onPressed: retry),
                       ],
                     ),
                   ),
@@ -587,7 +598,8 @@ class _GuideScreenState extends State<GuideScreen> {
             left: 4,
             top: 4,
             bottom: 4,
-            width: _x(now) + 300,
+            // Today as far as now and a little more: another day has no now to measure from
+            width: _day == 0 ? _x(now) + 300 : 300,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               alignment: Alignment.centerLeft,
@@ -600,7 +612,10 @@ class _GuideScreenState extends State<GuideScreen> {
               child: ListenableBuilder(
                 listenable: Airing.of(widget.source),
                 builder: (context, _) {
-                  final on = identical(guide, EpgGuide.loading) ? null : Airing.of(widget.source).now(c, guide);
+                  // What is on is today's
+                  final on = _day != 0 || identical(guide, EpgGuide.loading)
+                      ? null
+                      : Airing.of(widget.source).now(c, guide);
                   return Text(
                     on != null
                         ? '${context.l10n.onNow} · ${on.title}'
