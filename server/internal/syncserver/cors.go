@@ -63,6 +63,8 @@ func withCORS(next http.Handler, origins []string) http.Handler {
 		// Set this before the handler, including on 401/403/429 responses: the browser needs
 		// to read those errors to tell an expired session from a network failure.
 		w.Header().Set("Access-Control-Allow-Origin", origin)
+		// A browser hides it otherwise: the web app tells by it what the server's clock says
+		w.Header().Set("Access-Control-Expose-Headers", "Date")
 		next.ServeHTTP(w, r)
 	})
 }

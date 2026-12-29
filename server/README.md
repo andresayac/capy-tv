@@ -189,7 +189,8 @@ Allowed origins receive `Access-Control-Allow-Origin` on API responses, includin
 authentication errors. Preflight `OPTIONS /v1/...` requests are answered with
 204 without requiring authentication. The allowed methods are GET, HEAD, POST,
 PUT and DELETE, and the allowed headers are Authorization, Content-Type and
-Accept. Unknown origins, methods or headers get no cross-origin permission.
+Accept. Of the answers' headers, `Date` is shown to the app, which goes by the server's
+clock in what devices compare. Unknown origins, methods or headers get no cross-origin permission.
 Cookies and wildcard origins are not enabled; authentication still uses the
 same keys and bearer tokens as the native apps. Browser sync WebSockets already
 support token authentication and need the proxy's upgrade headers above.

@@ -92,6 +92,13 @@ func TestCORSActualResponses(t *testing.T) {
 			if got := res.Header().Get("Access-Control-Allow-Origin"); got != tc.allowed {
 				t.Fatalf("allowed origin = %q; want %q", got, tc.allowed)
 			}
+			date := ""
+			if tc.allowed != "" {
+				date = "Date"
+			}
+			if got := res.Header().Get("Access-Control-Expose-Headers"); got != date {
+				t.Fatalf("exposed headers = %q; want %q", got, date)
+			}
 		})
 	}
 }
