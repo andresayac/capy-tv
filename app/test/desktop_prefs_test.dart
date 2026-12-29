@@ -58,4 +58,19 @@ void main() {
       expect(await store().getAll(), isEmpty);
     });
   }
+
+  test('what came back from the copy is still there at the next start, with nothing saved between', () async {
+    file.writeAsStringSync(jsonEncode({'flutter.name': 'Ana'}));
+    await store().getAll();
+    file.writeAsStringSync('{"flutter.name": "An');
+    await store().getAll();
+    expect(await store().getAll(), {'flutter.name': 'Ana'});
+    // Nor is it lost when the file itself is
+    file.deleteSync();
+    final s = store();
+    expect(await s.getAll(), {'flutter.name': 'Ana'});
+    await s.setValue('String', 'flutter.city', 'Quito');
+    expect(await store().getAll(), {'flutter.name': 'Ana', 'flutter.city': 'Quito'});
+    expect(jsonDecode(File('${file.path}.bak').readAsStringSync()), containsPair('flutter.name', 'Ana'));
+  });
 }

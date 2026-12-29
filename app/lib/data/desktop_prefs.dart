@@ -24,23 +24,29 @@ class AtomicPrefsStore extends SharedPreferencesStorePlatform {
 
   Future<Map<String, Object>> _read() async {
     final file = await _file;
-    if (!file.existsSync()) return {};
     final backup = File('${file.path}.bak');
-    final values = _parse(file);
-    if (values != null) {
-      try {
-        file.copySync(backup.path); // once per start, of one known to be good
-      } on FileSystemException {
-        // Only a copy
+    if (file.existsSync()) {
+      final values = _parse(file);
+      if (values != null) {
+        try {
+          file.copySync(backup.path); // once per start, of one known to be good
+        } on FileSystemException {
+          // Only a copy
+        }
+        return values;
       }
-      return values;
+      try {
+        file.renameSync('${file.path}.corrupt');
+      } on FileSystemException {
+        // Overwritten below, then, or at the next save
+      }
     }
-    try {
-      file.renameSync('${file.path}.corrupt');
-    } on FileSystemException {
-      // Overwritten at the next save, then
-    }
-    return _parse(backup) ?? {};
+    final kept = _parse(backup);
+    if (kept == null) return {}; // the first start, or nothing left to read
+    // At once: a session that saves nothing would leave the next start with no file, and the one
+    // after it with its near-empty one copied over this
+    await _put(kept);
+    return kept;
   }
 
   static Map<String, Object>? _parse(File file) {
@@ -63,11 +69,13 @@ class AtomicPrefsStore extends SharedPreferencesStorePlatform {
     return done;
   }
 
-  Future<bool> _write() async {
+  Future<bool> _write() async => _put(await _values);
+
+  Future<bool> _put(Map<String, Object> values) async {
     try {
       final file = await _file;
       final part = File('${file.path}.tmp');
-      await part.writeAsString(jsonEncode(await _values), flush: true);
+      await part.writeAsString(jsonEncode(values), flush: true);
       for (var attempt = 0; ; attempt++) {
         try {
           await part.rename(file.path);

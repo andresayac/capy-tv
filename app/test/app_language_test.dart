@@ -2,6 +2,7 @@
 // and followed by what speaks without a screen.
 import 'dart:ui';
 
+import 'package:flutter/widgets.dart' show basicLocaleListResolution;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv_player/data/app_language.dart';
 import 'package:iptv_player/data/settings.dart';
@@ -37,5 +38,16 @@ void main() {
     expect(tmdbLanguage(const Locale('es', 'CO')), 'es-CO');
     expect(tmdbLanguage(const Locale('es')), 'es');
     expect(tmdbLanguage(const Locale('fr', 'FR')), 'en');
+  });
+
+  test("the first of the device's languages the app has, as the screens go by, with its country", () {
+    const device = [Locale('fr', 'FR'), Locale('es', 'ES'), Locale('en', 'US')];
+    expect(basicLocaleListResolution(device, AppLocalizations.supportedLocales).languageCode, 'es');
+    expect(localeFor('', device), const Locale('es', 'ES'));
+    expect(localeFor('en', device), const Locale('en', 'US'));
+    const none = [Locale('fr', 'FR'), Locale('ca', 'ES')];
+    expect(localeFor('', none), const Locale('en'));
+    expect(localeFor('es', none), const Locale('es'));
+    expect(localeFor('', const []), const Locale('en'));
   });
 }

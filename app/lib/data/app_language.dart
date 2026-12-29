@@ -8,15 +8,21 @@ import 'models.dart';
 /// The language chosen in Settings, as its code; '' follows the device. Set by AppSettings.
 final appLanguage = ValueNotifier<String>('');
 
-/// The language the app speaks: the one chosen, else the device's when the app has it, else
-/// English. The device's country goes with its own language (TMDB's titles for that country).
-Locale get appLocale {
-  final device = PlatformDispatcher.instance.locale;
-  final chosen = appLanguage.value;
-  if (chosen.isNotEmpty) return chosen == device.languageCode ? device : Locale(chosen);
-  return AppLocalizations.supportedLocales.any((l) => l.languageCode == device.languageCode)
-      ? device
-      : const Locale('en');
+/// The language the app speaks: the one chosen, else the first of the device's that the app has (as
+/// Flutter picks the screens'), else English. The device's country goes with its own language
+/// (TMDB's titles for that country).
+Locale get appLocale => localeFor(appLanguage.value, PlatformDispatcher.instance.locales);
+
+/// [appLocale] with [chosen] in Settings ('' for none) on a device whose languages are [preferred].
+@visibleForTesting
+Locale localeFor(String chosen, List<Locale> preferred) {
+  for (final device in preferred) {
+    final speaks = chosen.isEmpty
+        ? AppLocalizations.supportedLocales.any((l) => l.languageCode == device.languageCode)
+        : chosen == device.languageCode;
+    if (speaks) return device;
+  }
+  return Locale(chosen.isEmpty ? 'en' : chosen);
 }
 
 /// Keeps what speaks without a screen in the app's language: the name of what came without one.
