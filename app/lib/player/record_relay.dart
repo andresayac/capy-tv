@@ -117,9 +117,10 @@ class RecordRelay {
   /// Also writes what comes from now on into [file], after what it has, alongside the player and
   /// its own recording: a recording scheduled from the guide of the channel playing, which then
   /// needs no connection of its own. It ends when stopped, when the file cannot be written further,
-  /// and, [RecorderEnd.released], when the relay closes or gets nothing for [RelayTap.stall].
-  RelayTap tap(File file, {void Function(Object error)? onWriteError}) {
-    final tap = RelayTap._(this, file, onWriteError);
+  /// and, [RecorderEnd.released], when the relay closes or gets nothing for [RelayTap.stall], unless
+  /// the channel is still [wanted] here then: by a player that opens it again after a cut.
+  RelayTap tap(File file, {void Function(Object error)? onWriteError, bool Function()? wanted}) {
+    final tap = RelayTap._(this, file, onWriteError, wanted);
     if (_closed) {
       unawaited(tap._end(RecorderEnd.released));
     } else {
@@ -322,7 +323,7 @@ Future<void> _quietly(Future<void> Function() f) async {
 
 /// A file the relay writes alongside the player (see [RecordRelay.tap]).
 class RelayTap implements ChannelRecorder {
-  RelayTap._(this._relay, File file, this._onWriteError) {
+  RelayTap._(this._relay, File file, this._onWriteError, bool Function()? wanted) {
     final sink = _sink = file.openWrite(mode: FileMode.append);
     sink.done.catchError((Object e) {
       if (_sink != sink || _ending) return;
@@ -332,7 +333,8 @@ class RelayTap implements ChannelRecorder {
     });
     sink.add(const <int>[]); // opens the file now, as [RecordRelay.recordTo] does
     _watch = Timer.periodic(stall, (_) {
-      if (_bytes == _seen) unawaited(_end(RecorderEnd.released));
+      // Not while the player is after it too: a connection of its own would be in its way
+      if (_bytes == _seen && !(wanted?.call() ?? false)) unawaited(_end(RecorderEnd.released));
       _seen = _bytes;
     });
   }

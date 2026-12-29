@@ -40,6 +40,10 @@ abstract interface class LiveTap {
   String get playlistId;
   String get channelId;
 
+  /// Whether it can be asked for the channel at all: not HLS. Known before what records on a
+  /// connection of its own is stopped for it.
+  bool get canCarry;
+
   /// Writes the channel into [file], after what it has, until stopped; it ends
   /// [RecorderEnd.released] once the player no longer gets it. Null when it cannot (HLS).
   Future<ChannelRecorder?> recordInto(File file, {void Function(Object error)? onWriteError});
@@ -103,6 +107,8 @@ class RecordingScheduler with WidgetsBindingObserver {
   // What the keep-alive says and when it wakes the app, to say them only when they change
   String? _shown = _unknown, _wakes = _unknown;
   LiveTap? _tap; // the channel the player plays
+  @visibleForTesting
+  LiveTap? get watched => _tap;
   final _tapped = <String>{}; // recording from what the player gets
   final _refused = <String, LiveTap>{}; // let go by the player while still on the channel: not again
 
@@ -321,7 +327,11 @@ class RecordingScheduler with WidgetsBindingObserver {
   /// Whether [r] is to record from what the player gets.
   bool _viaTap(ScheduledRecording r) {
     final tap = _tap;
-    return tap != null && tap.playlistId == r.playlistId && tap.channelId == r.channel.id && _refused[r.id] != tap;
+    return tap != null &&
+        tap.playlistId == r.playlistId &&
+        tap.channelId == r.channel.id &&
+        _refused[r.id] != tap &&
+        tap.canCarry;
   }
 
   Future<File> _fileOf(ScheduledRecording r) async => r.file != null ? File(r.file!) : await _newFile(r);
@@ -351,6 +361,8 @@ class RecordingScheduler with WidgetsBindingObserver {
         return;
       }
       await _serial(() async {
+        // The player may have come to the channel while its address was made
+        if (_viaTap(r) && await _beginTapped(r.id)) return;
         final current = _current(r.id);
         if (current == null) return; // cancelled or over
         final t = target;

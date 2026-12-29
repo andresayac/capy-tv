@@ -100,7 +100,10 @@ class _FakeTap implements LiveTap {
   @override
   final String channelId;
   final recorders = <_FakeRecorder>[];
-  var refuse = false; // cannot carry it (HLS)
+  var refuse = false; // cannot carry it after all (HLS, found as it is asked for)
+
+  @override
+  var canCarry = true;
 
   @override
   Future<ChannelRecorder?> recordInto(File file, {void Function(Object error)? onWriteError}) async {
@@ -125,14 +128,18 @@ void main() {
   late bool hlsKnown; // a recorder for HLS is set
   Object? hlsRefusal; // what the HLS recorder throws as it starts, if anything
   int? room; // what the device has left; null: it does not say
+  Completer<void>? resolving; // the address takes until it completes
   final store = ScheduledRecordings.instance;
 
   RecordingScheduler scheduler() => RecordingScheduler(
     clock: () => now,
-    resolve: (r) async => switch (targets[r.channel.id]) {
-      final String url => (url: url, headers: {'User-Agent': 'Agent/${r.channel.id}'}),
-      final Exception e => throw e,
-      _ => null,
+    resolve: (r) async {
+      await resolving?.future;
+      return switch (targets[r.channel.id]) {
+        final String url => (url: url, headers: {'User-Agent': 'Agent/${r.channel.id}'}),
+        final Exception e => throw e,
+        _ => null,
+      };
     },
     pickRecorder: (url) => isHlsUrl(url)
         ? null
@@ -177,6 +184,7 @@ void main() {
     hlsKnown = false;
     hlsRefusal = null;
     room = null;
+    resolving = null;
     targets = {'7': 'http://host/live/u/p/7.ts', '8': 'http://host/live/u/p/8.ts'};
   });
   tearDown(() => dir.deleteSync(recursive: true));
@@ -852,6 +860,43 @@ void main() {
     now = DateTime(2026, 11, 7, 21, 2);
     await s.check();
     expect([for (final r in store.items) r.state], [ScheduleState.done, ScheduleState.done]);
+    await s.close();
+  });
+
+  test(
+    'a player that comes to the channel while its address is made is recorded from, with no second connection',
+    () async {
+      final s = scheduler();
+      resolving = Completer<void>();
+      final scheduled = onNow(s, _a);
+      await pumpEventQueue();
+      final tap = _FakeTap('7');
+      s.watching(tap);
+      await pumpEventQueue();
+      resolving!.complete();
+      await scheduled;
+      expect(recorders, isEmpty);
+      expect(tap.recorders, hasLength(1));
+      expect(only().state, ScheduleState.recording);
+      expect(only().file, tap.recorders.single.file.path);
+      await s.close();
+    },
+  );
+
+  test('a player on a channel it cannot carry (HLS) leaves its recording as it is', () async {
+    final s = scheduler();
+    await onNow(s, _a);
+    for (var visit = 0; visit < 3; visit++) {
+      final tap = _FakeTap('7')
+        ..canCarry = false
+        ..refuse = true;
+      s.watching(tap);
+      await pumpEventQueue();
+      s.left(tap);
+      await pumpEventQueue();
+    }
+    expect(recorders, hasLength(1), reason: 'not stopped and begun again at each visit');
+    expect(recorders.single.stopped, isFalse);
     await s.close();
   });
 }

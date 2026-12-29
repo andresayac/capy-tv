@@ -10,6 +10,7 @@ mixin _PlayerRecording on State<PlayerScreen> {
   PlayItem get _stream; // the copy of it that plays
   int get _session; // a new one per item opened: a late answer knows it is stale
   bool get _stopped;
+  bool get _wanted; // the live channel, by a player playing it or opening it again
   Media _mediaFor(PlayItem item);
 
   /// The player opened anew at the live picture: the screen's watch on it starts over.
@@ -179,8 +180,8 @@ mixin _PlayerRecording on State<PlayerScreen> {
     final playlist = widget.library?.playlistId, ref = _item.ref;
     _ChannelTap? tap;
     if (!off && _item.isLive && playlist != null && ref != null) {
-      if (_tap case final t? when t.playlistId == playlist && t.channelId == ref.id) return;
-      tap = _ChannelTap(playlist, ref.id, _recordForSchedule);
+      if (_tap case final t? when t.playlistId == playlist && t.channelId == ref.id && !t.lapsed) return;
+      tap = _ChannelTap(playlist, ref.id, _canCarry, _recordForSchedule);
     } else if (_tap == null) {
       return;
     }
@@ -189,16 +190,29 @@ mixin _PlayerRecording on State<PlayerScreen> {
     tap != null ? RecordingScheduler.instance.watching(tap) : RecordingScheduler.instance.left(old!);
   }
 
+  /// Whether a recording scheduled of [tap]'s channel can come through the relay: not HLS, nor with
+  /// another channel playing by now.
+  bool _canCarry(_ChannelTap tap) => mounted && _tap == tap && !_stopped && !isHlsUrl(_stream.url);
+
   /// This channel into [file], for a recording scheduled of it: through the relay. Null when it
-  /// cannot be (HLS, or another channel plays by now).
+  /// cannot be.
   Future<ChannelRecorder?> _recordForSchedule(
     _ChannelTap tap,
     File file,
     void Function(Object error)? onWriteError,
   ) async {
-    if (!mounted || _tap != tap || _stopped || isHlsUrl(_stream.url)) return null;
+    if (!_canCarry(tap)) return null;
     RelayTap? recorder;
-    await _throughRelay((relay) async => recorder = relay.tap(file, onWriteError: onWriteError));
+    final relay = await _throughRelay(
+      (relay) async => recorder = relay.tap(file, onWriteError: onWriteError, wanted: () => mounted && _wanted),
+    );
+    // Let go with the relay still there: nothing came for a while and the player had given up. When
+    // it opens the channel again, it is offered anew
+    unawaited(
+      recorder?.done.then((how) {
+        if (how == RecorderEnd.released && _relay == relay) tap.lapsed = true;
+      }),
+    );
     return recorder;
   }
 
@@ -267,12 +281,20 @@ mixin _PlayerRecording on State<PlayerScreen> {
 
 /// The live channel a player plays, for recordings scheduled of it (see [LiveTap]).
 class _ChannelTap implements LiveTap {
-  _ChannelTap(this.playlistId, this.channelId, this._record);
+  _ChannelTap(this.playlistId, this.channelId, this._canCarry, this._record);
 
   @override
   final String playlistId, channelId;
+  final bool Function(_ChannelTap tap) _canCarry;
   final Future<ChannelRecorder?> Function(_ChannelTap tap, File file, void Function(Object error)? onWriteError)
   _record;
+
+  /// What recorded through it was let go for want of anything coming: a new one takes its place as
+  /// the player opens the channel again.
+  var lapsed = false;
+
+  @override
+  bool get canCarry => _canCarry(this);
 
   @override
   Future<ChannelRecorder?> recordInto(File file, {void Function(Object error)? onWriteError}) =>

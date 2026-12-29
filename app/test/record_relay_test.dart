@@ -304,6 +304,20 @@ void main() {
     await provider.close(force: true);
   });
 
+  test('one that gets nothing stays while the player is after the channel, and is let go once it is not', () async {
+    RelayTap.stall = const Duration(milliseconds: 100);
+    addTearDown(() => RelayTap.stall = const Duration(seconds: 60));
+    final relay = await RecordRelay.start('http://127.0.0.1:1/1.ts');
+    var wanted = true, ended = false;
+    final tap = relay.tap(File('${dir.path}/j.ts'), wanted: () => wanted);
+    unawaited(tap.done.then((_) => ended = true));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(ended, isFalse, reason: 'on a connection of its own it would be in the way of the player coming back');
+    wanted = false;
+    expect(await tap.done.timeout(const Duration(seconds: 5)), RecorderEnd.released);
+    await relay.close();
+  });
+
   test('a page instead of the channel is a refusal: said at first, and never written', () async {
     final page = '<html>${'<p>Your account has expired</p>' * 40}</html>';
     for (final body in [page, 'max connections']) {

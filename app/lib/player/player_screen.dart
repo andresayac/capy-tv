@@ -216,7 +216,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   var _session = 0; // a new one per item opened, so a late reopen knows it is stale
   @override
   var _paused = false; // by the user: a still picture is then no stall
+  // Not once it gave up, nor paused, when nothing opens the channel again
+  @override
+  bool get _wanted => !_failed && !_still;
   Timer? _stallCheck;
+
+  /// A recording scheduled of the channel that went its own way meanwhile comes back to it.
+  @override
+  void _openingAgain() => _tapChannel();
 
   // This session's settings
   final _sleep = SleepTimer();

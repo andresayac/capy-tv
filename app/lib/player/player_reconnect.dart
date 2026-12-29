@@ -19,6 +19,9 @@ mixin _PlayerReconnect on State<PlayerScreen> {
   Media _mediaFor(PlayItem item);
   void _showFailure();
 
+  /// The live channel is about to be opened again after a cut.
+  void _openingAgain();
+
   // A live stream that drops or freezes after it started (the provider restarts the channel, the
   // network blips) is opened again, with growing pauses, before the "unavailable" panel shows
   static const _stallLimit = Duration(seconds: 12);
@@ -34,14 +37,15 @@ mixin _PlayerReconnect on State<PlayerScreen> {
     _ => false,
   };
 
+  /// Paused by the user, or by the video widget as the app went to the background: no stall. Not
+  /// by playing: mpv reports a frozen stream as not playing too.
+  bool get _still => _paused || (!_background && _hidden);
+
   /// Live only: watches for a picture that stopped moving although nobody paused it.
   void _checkStall() {
     if (!_live || !_started || _failed) return;
     final now = clock.now();
-    // Paused by the user, or by the video widget as the app went to the background: no stall. Not
-    // by playing: mpv reports a frozen stream as not playing too
-    final away = !_background && _hidden;
-    if (_paused || away) {
+    if (_still) {
       _moved = now;
       return;
     }
@@ -65,6 +69,7 @@ mixin _PlayerReconnect on State<PlayerScreen> {
     // Gone to the background meanwhile: a channel that starts again would play over the launcher
     if (!_background && _hidden) return;
     _lastPosition = Duration.zero;
+    _openingAgain();
     // Through the relay, if it is on: the player joins the stream the relay has, or one it asks for
     // anew (a provider gone quiet is let go after RecordRelay.stall), the recording in the same file
     await player.open(_mediaFor(item));

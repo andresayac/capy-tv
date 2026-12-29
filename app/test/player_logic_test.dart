@@ -1,6 +1,9 @@
 // The player screen's own logic, with a player that does as each test says (support/fake_player):
 // another copy when one does not open, a frozen channel opened again, a film resumed where it was
 // left, the next episode at the end of one, and what a tap or a click on the picture does.
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,8 +17,11 @@ import 'package:iptv_player/data/profiles.dart';
 import 'package:iptv_player/data/settings.dart';
 import 'package:iptv_player/device.dart';
 import 'package:iptv_player/l10n/app_localizations.dart';
+import 'package:iptv_player/player/background_recorder.dart';
 import 'package:iptv_player/player/play.dart';
 import 'package:iptv_player/player/player_screen.dart';
+import 'package:iptv_player/player/record_relay.dart';
+import 'package:iptv_player/player/recording_scheduler.dart';
 import 'package:iptv_player/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -190,6 +196,55 @@ void main() {
     await _wait(t, const Duration(seconds: 18));
     expect(fake.opened.length, greaterThanOrEqualTo(2), reason: 'opened again after it froze');
     expect(fake.opened.last.uri, 'http://x/live/9.ts');
+  });
+
+  group('a recording scheduled of the channel that plays', () {
+    PlayItem channel(String url) => PlayItem(url: url, title: 'News 24', ref: MediaRef.channel(_channel));
+
+    testWidgets('is offered what the player gets, unless that is HLS', (t) async {
+      await _play(t, [channel('http://x/live/9.m3u8')]);
+      expect(RecordingScheduler.instance.watched!.canCarry, isFalse, reason: 'known before anything is stopped for it');
+      await _play(t, [channel('http://x/live/9.ts')]);
+      expect(RecordingScheduler.instance.watched!.canCarry, isTrue);
+      await _wait(t, const Duration(seconds: 3)); // what it notes of how the stream started
+    });
+
+    testWidgets('stays with the player through a cut, goes its own way once it gives up, and comes back on Retry', (
+      t,
+    ) async {
+      RelayTap.stall = const Duration(milliseconds: 100);
+      addTearDown(() => RelayTap.stall = const Duration(seconds: 60));
+      final dir = Directory.systemTemp.createTempSync('tapped');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await _play(t, [channel('http://127.0.0.1:1/live/9.ts')]);
+      final tap = RecordingScheduler.instance.watched!;
+      // Real time and sockets for the relay; the player's own time goes by with the pumps
+      Future<void> really(Duration time) => t.runAsync(() => Future<void>.delayed(time));
+      final recorder = (await t.runAsync(() => tap.recordInto(File('${dir.path}/a.ts'))))!;
+      RecorderEnd? ended;
+      await t.runAsync(() async => unawaited(recorder.done.then((how) => ended = how)));
+
+      await _wait(t, const Duration(seconds: 60)); // nothing comes: the player opens it again and again
+      await really(const Duration(milliseconds: 500));
+      expect(find.text('Retry'), findsNothing);
+      expect(ended, isNull);
+      expect(RecordingScheduler.instance.watched, same(tap));
+
+      await _wait(t, const Duration(seconds: 60));
+      expect(find.text('Retry'), findsOneWidget);
+      await really(const Duration(milliseconds: 500));
+      expect(ended, RecorderEnd.released);
+
+      await t.tap(find.text('Retry'));
+      await _wait(t, const Duration(seconds: 1));
+      final again = RecordingScheduler.instance.watched!;
+      expect(again, isNot(same(tap)), reason: 'one the recording was not let go by');
+      expect(again.canCarry, isTrue);
+      expect(tap.canCarry, isFalse);
+      await _wait(t, const Duration(seconds: 3)); // what it notes of how the stream started
+      await t.pumpWidget(const SizedBox());
+      await really(const Duration(milliseconds: 200)); // the relay closes, and its file with it
+    });
   });
 
   testWidgets('a film left half way opens where it was, not at the start and then a jump', (t) async {
