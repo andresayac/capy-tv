@@ -210,8 +210,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   var _reconnecting = false;
   var _leftLive = false; // a channel stopped as the app went to the background
+  // What was due to open with the app away (another copy, a channel that dropped), and from where:
+  // it opens on coming back
+  @override
+  ({Duration? from})? _due;
   var _retriedQuietly = false; // a channel that did not start, opened once more before saying so
   var _opening = false; // between asking for a stream and mpv taking it: what plays is the last one's
+  // mpv was given this stream, and has said no error of it: one failure may come as several (the
+  // address not found, then the stream not opened), and the rest are not the next copy's
+  var _handed = false;
+  var _resuming = false; // a browser plays from the start until it knows the length to seek in
+  var _ended = false; // over, nothing after it: said to the rest of the app
+  final _startUsed = <int>{}; // the items that did start where another device left them (PlayItem.start)
   Duration? _brokeAt; // where a movie last stopped short of its end
   var _breaks = 0; // and how many times in a row
   @override
@@ -279,11 +289,20 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final AppLifecycleListener _lifecycle;
   String? _videoTrack; // the picture's track, while only the sound plays
 
+  /// Counts the time the stream has to start, from now.
+  void _watch() {
+    _watchdog?.cancel();
+    final movi = !_opening && !_item.isLive && playsFilesItself(player);
+    _watchdog = Timer(movi ? moviStartTimeout : _timeToStart, _outOfTime);
+  }
+
   /// The stream's time to start ran out, and the player said nothing. mpv may be blocked opening it
   /// (seen on a tablet, with a .ts film whose data went unread), and then takes no other either:
   /// what opens next does so in a new player. This one is left be meanwhile, as it may yet start.
   void _outOfTime() {
     if (!mounted || _started || _failed || _stopped) return;
+    // Nothing starts paused, or with the app away: counted anew once it is let to
+    if (_paused || _away) return;
     debugPrint('Player: nothing started in ${_startClock.elapsed.inSeconds} s');
     _timedOut = true;
     _stuck = !kIsWeb;
@@ -294,6 +313,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// already on Retry. Not once it played.
   void _fail() {
     if (!mounted || _started || _failed || _stopped) return;
+    _handed = false;
+    _watchdog?.cancel();
     StreamStats.failed(_stream.url);
     if (_source + 1 < _sources.length) {
       _source++;
@@ -321,9 +342,26 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
     if (_failCause == null) unawaited(_askWhy());
     _poke();
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _retryFocus.context != null ? _retryFocus.requestFocus() : null,
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _remoteOn(_retryFocus));
+  }
+
+  /// Puts the remote on [node]; once what is open over the player (a panel, a dialog) closes, when
+  /// something is: it has the remote until then, and OK would press what is under it.
+  void _remoteOn(FocusNode node) {
+    if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent ?? true) {
+      _remoteLater = null;
+      if (node.context != null) node.requestFocus();
+    } else {
+      _remoteLater = node;
+    }
+  }
+
+  FocusNode? _remoteLater;
+
+  /// A panel or dialog over the player closed.
+  void _remoteBack() {
+    if (_remoteLater case final node?) _remoteOn(node);
   }
 
   /// How far from its end a movie that stops counts as cut rather than over.
@@ -376,6 +414,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _paused = pausing;
     _poke();
     if (pausing) unawaited(_saveProgress(quiet: true));
+    if (!pausing && !_started) _watch();
     // Playing again after another app took the sound: it is ours again
     if (!pausing && user && mounted && !_background) unawaited(AudioGuard.hold(_onSound));
   }
@@ -455,6 +494,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (_started || p < const Duration(milliseconds: 500)) return;
         _watchdog?.cancel();
         _stuck = _timedOut = false;
+        _failCause = null; // another copy's: this one plays
+        if (!_resuming) _startUsed.add(_index);
         StreamStats.started(_stream.url, _startClock.elapsed);
         setState(() {
           _started = true;
@@ -466,14 +507,19 @@ class _PlayerScreenState extends State<PlayerScreen>
         unawaited(_checkBrowserPicture());
         if (_failed) {
           setState(() => _failed = false); // it recovered after all
-          _focus.requestFocus();
+          _remoteOn(_focus);
         }
       }),
     );
     _subs.add(s.videoParams.listen((_) => _readFps()));
     // At once: leaving the app right after must find it so
     _subs.add(
-      s.playing.listen((_) {
+      s.playing.listen((playing) {
+        // Watched again after its end, with nothing opened: the screensaver stays away
+        if (playing && _ended && !_stopped && !_opening) {
+          _ended = false;
+          _sayPlaying();
+        }
         _tellPip();
         _tellMedia();
       }),
@@ -494,7 +540,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // then up to the watchdog. Before that, an error means it did not open.
     _subs.add(
       s.error.listen((_) {
-        if ((player.state.width ?? 0) == 0) _fail();
+        if (_handed && (player.state.width ?? 0) == 0) _fail();
       }),
     );
     _subs.add(
@@ -505,14 +551,17 @@ class _PlayerScreenState extends State<PlayerScreen>
         // mpv says it ended when the server stopped sending: far from the end, that is a cut. A second
         // stop at the same place is the file's real end (a .ts may say a wrong length)
         if (short && _brokeAt != st.position) {
+          unawaited(_saveProgress(quiet: true)); // where Retry opens it again
           // Given up after the third: where it stopped is not taken for its end, so leaving saves
           // that place, not the movie as watched whole
           if (_breaks >= 2) return _showFailure();
           _breaks++;
           _brokeAt = st.position;
+          final session = _session;
           setState(() => _reconnecting = true);
           Future<void>.delayed(Duration(seconds: 1 << _breaks), () {
-            if (mounted && !_stopped) _open(sameItem: true, from: st.position);
+            // Another title meanwhile, or another copy or decoder: not this one's place in it
+            if (mounted && session == _session && !_stopped) _open(sameItem: true, from: st.position);
           });
           return;
         }
@@ -527,6 +576,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           // Over, nothing after it: the controls stay to say so, and the screensaver may come
           _saveProgress();
           _poke();
+          _ended = true;
           sayStopped(this);
         }
       }),
@@ -586,6 +636,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _open(sameItem: true);
   }
 
+  void _sayPlaying() => sayPlaying(this, (title: _item.title, subtitle: _item.subtitle));
+
   /// Opens the item; [sameItem] for its next copy after one that did not start, or the same copy
   /// again, from [from].
   @override
@@ -604,8 +656,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       _retriedQuietly = false;
     }
     _opening = true;
+    _handed = _resuming = _ended = _pausedForSound = _soundBack = false;
+    _due = null;
     final stream = _stream;
-    sayPlaying(this, (title: item.title, subtitle: item.subtitle));
+    _sayPlaying();
     // What is on, from the guide or, for a channel it leaves out, asked of the provider now (Airing),
     // for the overlay's "on now" when it shows
     final on = item.isLive
@@ -641,9 +695,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _reopens = 0;
     _lastPosition = Duration.zero;
     _moved = clock.now();
-    _watchdog?.cancel();
     _timedOut = false;
-    _watchdog = Timer(_timeToStart, _outOfTime);
+    _watch();
     _startClock
       ..reset()
       ..start();
@@ -667,17 +720,32 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (session == _session) _opening = false;
       return; // the time ran out, or another came
     }
+    // The app was left meanwhile: once back. Until then what the player has is still the last one's
+    if (_away) {
+      _due = (from: from);
+      return;
+    }
     _behind = Duration.zero;
     await _textSubtitlesAgain(player);
     final ref = item.ref;
     final saved = ref == null ? null : widget.library?.entry(ref);
+    // Where another device left it only until it has started there: from then on, where it was left
+    // here (Retry, Keep watching, back from the next episode)
+    final handedOver = saved != null && _startUsed.contains(_index) ? null : item.start;
     final start = ref == null || item.isLive
         ? null
-        : from ?? item.start ?? (saved != null && saved.resumable ? saved.position : null);
+        : from ?? handedOver ?? (saved != null && saved.resumable ? saved.position : null);
     final resume = start != null && start > Duration.zero ? start : null;
     // Opened right where it resumes, not at the start and then a jump; a browser's player seeks
     // once it knows the length, as before
     final opensThere = resume != null && !kIsWeb && _relay == null;
+    // Seeking needs the length, which only comes once the stream is probed: half a minute and more in
+    // a browser on a slow line. Waited for as long as this plays; it cannot be saved without it either
+    _resuming = resume != null && !opensThere;
+    final length = _resuming
+        ? player.stream.duration.firstWhere((d) => d > Duration.zero, orElse: () => Duration.zero)
+        : null;
+    _handed = true;
     await player.open(_mediaFor(stream, start: opensThere ? resume : null));
     if (session != _session) return;
     // A file in a browser's movi reads its head and probes it before the first frame, which took
@@ -694,19 +762,17 @@ class _PlayerScreenState extends State<PlayerScreen>
       await widget.library?.record(ref);
       return;
     }
-    if (opensThere) {
+    if (length == null) {
       setState(() => _resumedFrom = resume);
     } else {
-      // Seeking needs the duration, which only arrives once the stream is probed
-      try {
-        await player.stream.duration.firstWhere((d) => d > Duration.zero).timeout(const Duration(seconds: 20));
-      } on TimeoutException {
-        return;
-      }
-      if (!mounted || item != _item) return;
+      final known = await length != Duration.zero; // else its player went, another one opens it
+      if (!known || !mounted || session != _session) return;
       // The pill shows while the seek is under way, not once it has landed
       setState(() => _resumedFrom = resume);
       await player.seek(resume);
+      if (!mounted || session != _session) return;
+      _resuming = false;
+      if (_started) _startUsed.add(_index);
     }
     _hideResumeLater();
   }
@@ -726,7 +792,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final ref = _item.ref;
     final st = player.state;
     if (ref == null || _item.isLive || st.duration <= Duration.zero) return;
-    if (_reconnecting || _opening) return; // a cut being mended, or another opening: no progress
+    // A cut being mended, another opening, or not yet where it was left: no progress
+    if (_reconnecting || _opening || _resuming) return;
     final cut = st.completed && st.position < st.duration - _endSlack && _brokeAt != st.position;
     final finished = (st.completed && !cut) || st.position >= st.duration - const Duration(seconds: 5);
     await widget.library?.record(
@@ -989,13 +1056,35 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!Pip.appIsTheWindow) return setState(() {});
     setState(() => _visible = false); // the small window shows the picture alone; back, the controls are hidden
     // Its button went with the controls: the keys (a computer's Esc, P, Space) are the player's
-    _focus.requestFocus();
+    _remoteOn(_focus);
   }
 
   /// Closing the small window is done watching, for now: it pauses, also with the sound on in the
-  /// background (without it, leaving the app pauses anyway).
+  /// background (without it, leaving the app pauses anyway). Android says the app was left first,
+  /// with the window still there: a channel lets its connection go only now.
   void _onPipClosed() {
-    if (mounted && player.state.playing) _togglePlay();
+    if (!mounted) return;
+    if (_away) unawaited(_letGoOfLive());
+    if (player.state.playing && !_leftLive) _togglePlay();
+  }
+
+  /// A channel left behind lets its connection go, as on the TV, and opens again on coming back
+  /// ([_backInSight]).
+  Future<void> _letGoOfLive() async {
+    if (_background || !_item.isLive || _recording != null || _stopped || _leftLive) return;
+    _leftLive = true;
+    await player.stop();
+  }
+
+  /// Back in the app: what was let go of, or due meanwhile, goes on.
+  Future<void> _backInSight() async {
+    final due = _due ?? (_leftLive ? (from: null) : null);
+    _due = null;
+    _leftLive = false;
+    if (!mounted || _stopped) return;
+    if (due != null) return _open(sameItem: true, from: due.from);
+    if (_soundBack) _onSound('play'); // the call ended meanwhile
+    if (!_started && !(_watchdog?.isActive ?? false)) _watch(); // its time ran out meanwhile
   }
 
   /// In the background only the sound plays: no picture is decoded while nobody sees it (and the
@@ -1007,16 +1096,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (state == AppLifecycleState.resumed && _mediaSaid == null) _tellMedia();
     // The system may end the app from there
     if (state == AppLifecycleState.paused) unawaited(_saveProgress(quiet: true));
-    // A channel left behind lets its connection go, as on the TV, and opens again on coming back
-    if (!_background && _item.isLive && !Pip.active.value && _recording == null) {
-      if (state == AppLifecycleState.paused && !_stopped && !_leftLive) {
-        _leftLive = true;
-        await player.stop();
-      } else if (state == AppLifecycleState.resumed && _leftLive) {
-        _leftLive = false;
-        if (mounted && !_stopped) await _open(sameItem: true);
-      }
-    }
+    // The video widget pauses a film then, and leaves it so
+    if (state == AppLifecycleState.paused && !_background && !_live) _paused = true;
+    if (state == AppLifecycleState.paused && !Pip.active.value) await _letGoOfLive();
+    if (state == AppLifecycleState.resumed) await _backInSight();
     if (!_background || native is! NativePlayer) return;
     if (state == AppLifecycleState.paused && !Pip.active.value && _videoTrack == null) {
       final now = await playerProperty(player, 'vid');
@@ -1134,12 +1217,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       unawaited(BackgroundPlay.hide(this)); // and the device may sleep
     }
     if (!mounted) return;
+    // A panel or dialog over the player is of no use any more, and would keep the remote
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive && !route.isCurrent) Navigator.of(context).popUntil((r) => r == route);
     setState(() {
       _paused = true;
       _reconnecting = false;
       _flash = null;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _wakeFocus.context != null ? _wakeFocus.requestFocus() : null);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _remoteOn(_wakeFocus));
   }
 
   void _wake() {
@@ -1326,10 +1412,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     // One at a time: two at once would each let go of the same player and leave one playing unseen
     if (hardware == widget.engine.hardware || _decoderBusy) return widget.engine.hardware;
     _autoSoftware = auto && !hardware;
-    final at = player.state.position;
+    final item = _item;
+    final at = _resuming ? null : player.state.position; // not there yet: where it was left
     await _replacePlayer(hardware: hardware);
     if (!mounted) return widget.engine.hardware;
-    await _open(sameItem: true, from: _live ? null : at);
+    final same = item == _item; // else another title came meanwhile, with its own place
+    await _open(sameItem: same, from: _live || !same ? null : at);
     return widget.engine.hardware;
   }
 
@@ -1374,6 +1462,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final position = _live ? Duration.zero : player.state.position;
     final to = await sendTo(context, ref: _item.ref, item: _item, position: position);
     _panelOpen = false;
+    _remoteBack();
     if (to == null || !mounted) return;
     switch (to) {
       case SentToDevice(:final name, :final active):
@@ -1589,6 +1678,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     _panelOpen = false;
     _poke();
+    _remoteBack();
   }
 
   void _openTracks() => _openPanel(
@@ -1774,7 +1864,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (_resumedFrom != null && !_shrunk)
+                if (_resumedFrom != null && !_locked && !_shrunk)
                   Positioned(
                     left: 0,
                     right: 0,
@@ -1874,7 +1964,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       child: TickerMode(enabled: _visible, child: _overlay(st, big)),
                     ),
                   ),
-                if (!_stopped && !_failed && !_shrunk && _introOffered(st))
+                if (!_stopped && !_failed && !_locked && !_shrunk && _introOffered(st))
                   Positioned(
                     right: 0,
                     bottom: 0,
@@ -1887,7 +1977,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (!_stopped && !_failed && !_shrunk && _nextOffered(st))
+                if (!_stopped && !_failed && !_locked && !_shrunk && _nextOffered(st))
                   Positioned(
                     right: 0,
                     bottom: 0,

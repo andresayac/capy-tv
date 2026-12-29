@@ -21,11 +21,14 @@ import 'package:iptv_player/data/source.dart';
 import 'package:iptv_player/data/xtream.dart';
 import 'package:iptv_player/device.dart';
 import 'package:iptv_player/l10n/app_localizations.dart';
+import 'package:iptv_player/player/audio_guard.dart';
 import 'package:iptv_player/player/background_recorder.dart';
+import 'package:iptv_player/player/pip.dart';
 import 'package:iptv_player/player/play.dart';
 import 'package:iptv_player/player/player_screen.dart';
 import 'package:iptv_player/player/record_relay.dart';
 import 'package:iptv_player/player/recording_scheduler.dart';
+import 'package:iptv_player/remote/remote_input.dart';
 import 'package:iptv_player/ui/common.dart';
 import 'package:iptv_player/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -320,14 +323,114 @@ void main() {
   });
 
   final film = PlayItem(url: 'http://x/movie/5.mkv', title: 'A Film', ref: MediaRef.movie(_film));
-  List<PlayItem> episodes() => [
+  final channel = PlayItem(url: 'http://x/live/9.ts', title: 'News 24', ref: MediaRef.channel(_channel));
+  List<PlayItem> episodes({Duration? start}) => [
     for (final n in [1, 2])
       PlayItem(
         url: 'http://x/series/e$n.mkv',
         title: 'A Show',
+        start: n == 1 ? start : null,
         ref: MediaRef.episode(_show, Episode(id: 'e$n', season: 1, number: n, title: 'Part $n')),
       ),
   ];
+  const asked = 'Retry';
+
+  testWidgets('one failure said twice is one: the next copy is not passed over', (t) async {
+    final fake = await _play(t, [
+      PlayItem(
+        url: 'http://a3.example/5.mkv',
+        title: 'A Film',
+        ref: MediaRef.movie(_film),
+        pinned: true,
+        alternates: const [
+          PlayItem(url: 'http://b3.example/5.mkv', title: 'A Film'),
+          PlayItem(url: 'http://c3.example/5.mkv', title: 'A Film'),
+        ],
+      ),
+    ], player: FakePlayer(errors: 2, starts: (url) => !url.startsWith('http://a')));
+    await _wait(t, const Duration(seconds: 3));
+    expect([for (final m in fake.opened) Uri.parse(m.uri).host], ['a3.example', 'b3.example']);
+  });
+
+  testWidgets('a channel that does not open is tried once more before saying so, however many errors', (t) async {
+    final fake = await _play(t, [channel], player: FakePlayer(errors: 2, starts: (_) => false));
+    expect(find.text(asked), findsNothing);
+    await _wait(t, const Duration(seconds: 3));
+    expect(fake.opened, hasLength(2));
+    expect(find.text(asked), findsOneWidget);
+  });
+
+  testWidgets('a film cut again and again is not blamed on the decoder, and Retry goes on from there', (t) async {
+    final fake = await _play(t, [film]);
+    await _wait(t, const Duration(seconds: 2));
+    for (final m in [10, 12, 14]) {
+      fake.moveTo(Duration(minutes: m));
+      await t.pump();
+      fake.cut();
+      await _wait(t, const Duration(seconds: 7));
+    }
+    expect(fake.opened, hasLength(3));
+    expect(find.text(asked), findsOneWidget);
+    expect(find.textContaining('Video decoder'), findsNothing, reason: 'its picture did play');
+    await t.tap(find.text(asked));
+    await _wait(t, const Duration(seconds: 2));
+    expect(fake.opened.last.start, const Duration(minutes: 14));
+  });
+
+  testWidgets('the next episode picked as a cut one is opened again starts where it should', (t) async {
+    final fake = await _play(t, episodes(), player: FakePlayer(length: const Duration(minutes: 45)));
+    await _wait(t, const Duration(seconds: 2));
+    fake.moveTo(const Duration(minutes: 30));
+    await t.pump();
+    fake.cut();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.sendKeyEvent(LogicalKeyboardKey.mediaTrackNext);
+    await _wait(t, const Duration(seconds: 6));
+    expect(
+      [for (final m in fake.opened) (m.uri, m.start)],
+      [('http://x/series/e1.mkv', null), ('http://x/series/e2.mkv', null)],
+    );
+  });
+
+  testWidgets('where another device left it counts once: after that, where it was left here', (t) async {
+    final fake = await _play(t, episodes(start: const Duration(minutes: 20)));
+    await _wait(t, const Duration(seconds: 2));
+    fake.moveTo(const Duration(minutes: 80));
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.mediaTrackNext);
+    await _wait(t, const Duration(seconds: 2));
+    await t.sendKeyEvent(LogicalKeyboardKey.mediaTrackPrevious);
+    await _wait(t, const Duration(seconds: 2));
+    expect([for (final m in fake.opened) m.start], [const Duration(minutes: 20), null, const Duration(minutes: 80)]);
+  });
+
+  testWidgets('where another device left it still counts for another copy of it', (t) async {
+    final fake = await _play(t, [
+      PlayItem(
+        url: 'http://a4.example/5.mkv',
+        title: 'A Film',
+        ref: MediaRef.movie(_film),
+        pinned: true,
+        start: const Duration(minutes: 20),
+        alternates: const [PlayItem(url: 'http://b4.example/5.mkv', title: 'A Film')],
+      ),
+    ], player: FakePlayer(starts: (url) => url.startsWith('http://b')));
+    await _wait(t, const Duration(seconds: 2));
+    expect(fake.opened.last.start, const Duration(minutes: 20));
+  });
+
+  testWidgets('a film played again after its end is said to play', (t) async {
+    final fake = await _play(t, [film]);
+    await _wait(t, const Duration(seconds: 2));
+    fake.end();
+    await _wait(t, const Duration(seconds: 1));
+    expect(nowPlaying.value, isNull, reason: 'over: the screensaver may come');
+    await t.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+    await _wait(t, const Duration(seconds: 1));
+    expect(fake.state.playing, isTrue);
+    expect(nowPlaying.value?.title, 'A Film');
+  });
+
   testWidgets('the bar shows up to where it has loaded', (t) async {
     final fake = await _play(t, [film]);
     fake.state = fake.state.copyWith(buffer: const Duration(minutes: 41));
@@ -348,6 +451,173 @@ void main() {
     choice('+3 dB').onTap!();
     await _wait(t, const Duration(seconds: 1));
     expect(choice('+3 dB').selected, isTrue);
+  });
+
+  group('with a panel open over the player, the remote stays in it', () {
+    bool inFront() => ModalRoute.of(FocusManager.instance.primaryFocus!.context!)!.isCurrent;
+
+    testWidgets('when the channel gives up, and goes to Retry once it closes', (t) async {
+      await _play(
+        t,
+        [channel],
+        player: FakePlayer(loads: (_) => true),
+        next: () => FakePlayer(loads: (_) => true),
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await _wait(t, const Duration(seconds: 50));
+      expect(find.text(asked), findsOneWidget);
+      expect(inFront(), isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _wait(t, const Duration(seconds: 1));
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'retry');
+    });
+
+    testWidgets('until the time for today is up, which closes it', (t) async {
+      final kid = await ProfileStore.instance.add('Kid', kids: true);
+      await ProfileStore.instance.update(kid.copyWith(dailyMinutes: 1));
+      await ProfileStore.instance.select(kid.id);
+      addTearDown(() => ProfileStore.instance.select(Profile.mainId));
+      await _play(t, [film]);
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await _wait(t, const Duration(seconds: 65));
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'stopped panel');
+      expect(inFront(), isTrue);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+    });
+  });
+
+  group('the app left and come back to', () {
+    void states(List<AppLifecycleState> states) => states.forEach(binding.handleAppLifecycleStateChanged);
+    void minimise() => states([AppLifecycleState.inactive, AppLifecycleState.hidden]);
+    void leave() => states([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    void comeBack() => states([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+
+    tearDown(() {
+      binding.resetInternalState();
+      Pip.active.value = false;
+    });
+
+    testWidgets("a channel that drops in a computer's minimised window is opened again there", (t) async {
+      final fake = await _play(t, [channel]);
+      await _wait(t, const Duration(seconds: 2));
+      minimise();
+      fake.cut();
+      await _wait(t, const Duration(seconds: 2));
+      expect(fake.opened, hasLength(2));
+      states([AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      fake.moveTo(const Duration(seconds: 3));
+      await _wait(t, const Duration(seconds: 1));
+      expect(find.textContaining('Reconnecting'), findsNothing);
+    });
+
+    testWidgets('a channel slow to start does not start over the launcher, only once back', (t) async {
+      final fresh = FakePlayer();
+      final fake = await _play(
+        t,
+        [channel],
+        player: FakePlayer(loads: (_) => true),
+        next: () => fresh,
+      );
+      leave();
+      await _wait(t, const Duration(seconds: 40));
+      expect([fake.opened.length, fresh.opened.length], [1, 0]);
+      expect(fake.state.playing, isFalse);
+      comeBack();
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.opened.length + fresh.opened.length, 2);
+    });
+
+    testWidgets('another copy of a film waits for the return too', (t) async {
+      final fake = await _play(t, [
+        PlayItem(
+          url: 'http://a5.example/5.mkv',
+          title: 'A Film',
+          ref: MediaRef.movie(_film),
+          pinned: true,
+          alternates: const [PlayItem(url: 'http://b5.example/5.mkv', title: 'A Film')],
+        ),
+      ], player: FakePlayer(loads: (url) => url.startsWith('http://a')));
+      leave();
+      fake.fail();
+      await _wait(t, const Duration(seconds: 5));
+      expect(fake.opened, hasLength(1));
+      comeBack();
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.opened.last.uri, 'http://b5.example/5.mkv');
+      await _wait(t, const Duration(seconds: 3)); // what it noted of the stream gets saved
+    });
+
+    testWidgets('a film paused as it loads is not given up on until it is let play', (t) async {
+      final fake = await _play(
+        t,
+        [film],
+        player: FakePlayer(loads: (_) => true),
+        next: FakePlayer.new,
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+      expect(fake.state.playing, isFalse);
+      await _wait(t, const Duration(seconds: 30));
+      expect(find.text(asked), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+      await _wait(t, const Duration(seconds: 10));
+      expect(find.text(asked), findsNothing, reason: 'its time counts from now');
+      await _wait(t, const Duration(seconds: 12));
+      expect(find.text(asked), findsOneWidget);
+    });
+
+    testWidgets("a channel lets its connection go once the phone's small window is closed", (t) async {
+      final fake = await _play(t, [channel]);
+      await _wait(t, const Duration(seconds: 2));
+      Pip.active.value = true;
+      leave(); // Android says so first, the window still there
+      await fake.pause(); // as the video widget does
+      await t.pump();
+      expect(fake.stops, 0);
+      Pip.active.value = false;
+      Pip.onClosed!();
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.stops, 1);
+      comeBack();
+      await _wait(t, const Duration(seconds: 4));
+      expect(fake.opened, hasLength(2));
+    });
+
+    testWidgets("closing a computer's small window only pauses", (t) async {
+      final fake = await _play(t, [channel]);
+      await _wait(t, const Duration(seconds: 2));
+      Pip.onClosed!();
+      await t.pump();
+      expect(fake.state.playing, isFalse);
+      expect(fake.stops, 0);
+    });
+
+    testWidgets('a film a call paused plays on once back, not over the launcher', (t) async {
+      final fake = await _play(t, [film]);
+      await _wait(t, const Duration(seconds: 2));
+      AudioGuard.say('pause');
+      await t.pump();
+      expect(fake.state.playing, isFalse);
+      leave();
+      AudioGuard.say('play');
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.state.playing, isFalse, reason: 'nobody sees it, and nothing there stops it');
+      comeBack();
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.state.playing, isTrue);
+    });
+
+    testWidgets('a film a call paused stays so while the call goes on', (t) async {
+      final fake = await _play(t, [film]);
+      await _wait(t, const Duration(seconds: 2));
+      AudioGuard.say('pause');
+      leave();
+      comeBack();
+      await _wait(t, const Duration(seconds: 1));
+      expect(fake.state.playing, isFalse);
+      AudioGuard.say('play');
+      await t.pump();
+      expect(fake.state.playing, isTrue);
+    });
   });
 
   testWidgets('a refusal in a combined list is asked of the account the stream is from', (t) async {

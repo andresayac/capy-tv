@@ -18,6 +18,7 @@ mixin _PlayerReconnect on State<PlayerScreen> {
   set _reconnecting(bool reconnecting);
   Media _mediaFor(PlayItem item);
   void _showFailure();
+  set _due(({Duration? from})? due); // to open on coming back to the app
 
   /// The live channel is about to be opened again after a cut.
   void _openingAgain();
@@ -31,15 +32,20 @@ mixin _PlayerReconnect on State<PlayerScreen> {
   var _lastPosition = Duration.zero;
   DateTime? _reopened;
 
-  /// The app is out of sight: not a window that only lost the focus, which on a computer is inactive.
-  static bool get _hidden => switch (WidgetsBinding.instance.lifecycleState) {
-    AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached => true,
-    _ => false,
-  };
+  /// The app was left, and what plays with it (the video widget pauses it then): what opens now
+  /// would play over the launcher. Not a computer's minimised window or a browser's hidden tab,
+  /// which are only hidden and play on.
+  bool get _away =>
+      !_background &&
+      switch (WidgetsBinding.instance.lifecycleState) {
+        AppLifecycleState.paused || AppLifecycleState.detached => true,
+        _ => false,
+      };
 
   /// Paused by the user, or by the video widget as the app went to the background: no stall. Not
-  /// by playing: mpv reports a frozen stream as not playing too.
-  bool get _still => _paused || (!_background && _hidden);
+  /// by playing: mpv reports a frozen stream as not playing too. A browser slows a tab out of sight
+  /// down: its picture may stand still there.
+  bool get _still => _paused || _away || (isWeb && WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden);
 
   /// Live only: watches for a picture that stopped moving although nobody paused it.
   void _checkStall() {
@@ -66,8 +72,11 @@ mixin _PlayerReconnect on State<PlayerScreen> {
     _reopened = null;
     await Future<void>.delayed(Duration(seconds: 1 << _reopens++));
     if (!mounted || session != _session) return; // zapped or retried meanwhile
-    // Gone to the background meanwhile: a channel that starts again would play over the launcher
-    if (!_background && _hidden) return;
+    // Gone to the background meanwhile: once back
+    if (_away) {
+      _due = (from: null);
+      return;
+    }
     _lastPosition = Duration.zero;
     _openingAgain();
     // Through the relay, if it is on: the player joins the stream the relay has, or one it asks for

@@ -12,6 +12,7 @@ mixin _PlayerSystem on State<PlayerScreen> {
   bool get _stopped;
   bool get _pip; // the small window can be opened here
   bool get _background; // sound on in the background: Android's controls for it
+  bool get _away; // the app was left, and what plays stopped with it
   Future<void> _togglePlay({bool user});
   void _seekTo(Duration t);
   Future<void> _saveProgress();
@@ -24,12 +25,14 @@ mixin _PlayerSystem on State<PlayerScreen> {
 
   /// Paused by a call or another app's sound for a while: plays on when it is over.
   var _pausedForSound = false;
+  var _soundBack = false; // it was over with the app away: it plays on once back
 
   /// Android's sound, with background play off (AudioGuard): a call or another app for a while
   /// pauses the player, which plays on after; another app for good, or headphones out, only pause.
   void _onSound(String change) {
     if (!mounted || _stopped) return;
     final playing = player.state.playing;
+    _soundBack = false;
     switch (change) {
       case 'pause' when playing:
         _pausedForSound = true;
@@ -37,6 +40,8 @@ mixin _PlayerSystem on State<PlayerScreen> {
       case 'lost':
         _pausedForSound = false;
         if (playing) _togglePlay(user: false);
+      case 'play' when _pausedForSound && _away:
+        _soundBack = true; // not over the launcher, with nothing there to stop it
       case 'play' when _pausedForSound:
         _pausedForSound = false;
         if (!playing) _togglePlay(user: false);

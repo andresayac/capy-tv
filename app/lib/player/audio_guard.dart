@@ -2,7 +2,7 @@
 // BackgroundPlay's service does the same): the audio focus, so a call or another app's sound
 // pauses the player rather than playing over it, and headphones coming out pause it rather than
 // going on through the speaker. See AudioGuard.kt.
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../platform.dart';
