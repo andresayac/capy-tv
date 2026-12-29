@@ -54,9 +54,15 @@ enum TsVideo {
   /// Delimiters and filler, which MP4 has no use for.
   bool drops(int type) => this == h264 ? type == 9 || type == 12 : type == 35 || type == 38;
 
-  /// Whether decoding can start at an access unit of these unit [types]; [marked]: the file says so.
-  bool startsAt(Iterable<int> types, {required bool marked}) =>
-      this == h264 ? types.contains(5) || marked && types.contains(7) : types.any((t) => t >= 16 && t <= 21);
+  /// Whether decoding can start at an access unit of these [units]; [marked]: the file says so.
+  bool startsAt(List<Uint8List> units, {required bool marked}) {
+    final types = {for (final u in units) typeOf(u)};
+    if (this == h265) return types.any((t) => t >= 16 && t <= 21);
+    if (types.contains(5)) return true;
+    // An open GOP starts at no IDR but at a picture with the parameter sets, which many files do not
+    // mark: known by what the stream says of it, or by all of it being I slices
+    return types.contains(7) && (marked || units.any(_recovers) || _allIntra(units));
+  }
 
   /// The track, from an access unit's [units]; null when it lacks the parameter sets.
   TsTrackInfo? describe(List<Uint8List> units, int timescale) {
@@ -66,6 +72,37 @@ enum TsVideo {
     ];
     return this == h264 ? _h264(of(7), of(8), timescale) : _h265(of(32), of(33), of(34), timescale);
   }
+}
+
+/// Whether [u] is an H.264 SEI unit with a recovery point message: decoding can start there.
+bool _recovers(Uint8List u) {
+  if (u[0] & 0x1f != 6) return false;
+  final r = _Bits(u, 1);
+  int number() {
+    var n = 0, byte = r.bits(8);
+    for (; byte == 0xff; byte = r.bits(8)) {
+      n += byte;
+    }
+    return n + byte;
+  }
+
+  while (r.left > 2) {
+    final type = number(), size = number();
+    if (type == 6) return true;
+    if (size > r.left) return false;
+    r.bits(8 * size);
+  }
+  return false;
+}
+
+/// Whether the H.264 picture in [units] has only I slices.
+bool _allIntra(List<Uint8List> units) {
+  final slices = units.where((u) => u[0] & 0x1f == 1);
+  return slices.isNotEmpty &&
+      slices.every((u) {
+        final r = _Bits(u, 1)..ue(); // past its first macroblock
+        return r.ue() % 5 == 2;
+      });
 }
 
 List<int> _sized(Uint8List u) => [u.length >> 8, u.length & 0xff, ...u];
@@ -260,6 +297,9 @@ class _Bits {
   final Uint8List _b;
   int _byte;
   var _bit = 0, _zeros = 0;
+
+  /// The bytes not begun yet.
+  int get left => _b.length - _byte;
 
   int bits(int n) {
     var v = 0;

@@ -37,6 +37,7 @@ class TsFilm {
   static const _clock = 90000;
   static const _headLimit = 32, _tailLimit = 32, _scanLimit = 256; // blocks
   static const _maxRun = 24;
+  static const _maxBack = 3; // segments
 
   /// What opening a film reads first, from its start.
   static const firstRead = _block;
@@ -201,14 +202,19 @@ class TsFilm {
   static bool _begins(int n, int dts, bool Function() key) =>
       dts >= ((n + 1) * step - 1) * _clock || dts >= n * step * _clock && key();
 
-  bool _isKey(_Unit u) => _video.startsAt(nalUnits(u.data).map(_video.typeOf), marked: u.marked);
+  bool _isKey(_Unit u) => _video.startsAt(nalUnits(u.data), marked: u.marked);
 
   Future<({Uint8List video, Uint8List audio})> _segment(int n) async {
     final start = await _start(n), last = n == segments - 1;
     // With no keyframe of its own its picture goes again from the last one before: a receiver that
-    // jumps here could show nothing of it otherwise
+    // jumps here could show nothing of it otherwise. Not from further back than a few segments: a
+    // film with no keyframe known as such would be read from its start for each of them
     var from = start;
     for (var m = n; _keyless.contains(m); m--) {
+      if (n - m == _maxBack) {
+        from = start;
+        break;
+      }
       from = await _start(m - 1);
     }
     final units = _Units(_videoPid, _audioPid, from);
@@ -239,7 +245,7 @@ class TsFilm {
         if (end != null) continue;
         final dts = _at(u.dts), nals = nalUnits(u.data);
         final types = [for (final x in nals) _video.typeOf(x)];
-        final key = _video.startsAt(types, marked: u.marked);
+        final key = _video.startsAt(nals, marked: u.marked);
         if (!last && u.offset > start && _begins(n + 1, dts, () => key)) {
           if (!key) _keyless.add(n + 1);
           end = u.offset;

@@ -61,6 +61,68 @@ List<_Frame> _frames(Uint8List s) {
   return out;
 }
 
+/// The parameter sets of film_h264.ts.
+final _sps = _unitOf(0x67), _pps = _unitOf(0x68);
+
+/// The first unit of film_h264.ts whose first byte is [head].
+List<int> _unitOf(int head) {
+  final b = File('test/fixtures/film_h264.ts').readAsBytesSync();
+  for (var i = 0; ; i++) {
+    if (b[i] != 0 || b[i + 1] != 0 || b[i + 2] != 1 || b[i + 3] != head) continue;
+    var end = i + 3;
+    while (b[end] != 0 || b[end + 1] != 0 || b[end + 2] > 1) {
+      end++;
+    }
+    return b.sublist(i + 3, end);
+  }
+}
+
+/// Packet [n] of a film in H.264 with an IDR at its start and nowhere else, that marks none of its
+/// frames: 25 a second, of 40 packets each. Every 2 s one has the parameter sets, [mark] before its
+/// slice, and [slice] as the slice's first byte after its type (0x88: I, 0x9a: P).
+Uint8List _openGopPacket(int n, {required List<int> mark, required int slice}) {
+  const perFrame = 40;
+  Uint8List packet(int pid, List<int> payload, {bool start = true}) {
+    final gap = 184 - payload.length;
+    return Uint8List(188)
+      ..fillRange(0, 188, 0xff)
+      ..setAll(0, [0x47, (start ? 0x40 : 0) | pid >> 8, pid & 0xff, gap > 0 ? 0x30 : 0x10])
+      ..setAll(4, [if (gap > 0) gap - 1, if (gap > 1) 0])
+      ..setAll(4 + gap, payload);
+  }
+
+  List<int> pes(int stream, int length, int t) => [
+    ...[0, 0, 1, stream, length >> 8, length & 0xff, 0x80, 0x80, 5],
+    ...[0x21 | t >> 29 & 0xe, t >> 22 & 0xff, t >> 14 & 0xfe | 1, t >> 7 & 0xff, t << 1 & 0xfe | 1],
+  ];
+  final frame = n ~/ perFrame, time = 90000 + frame * 3600;
+  switch (n % perFrame) {
+    case 0:
+      return packet(0, [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0, 0, 0, 0]);
+    case 1:
+      const streams = [0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 1, 0xf0, 0];
+      return packet(0x1000, [0, 2, 0xb0, 23, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, ...streams, 0, 0, 0, 0]);
+    case 2:
+      const size = 150; // an ADTS frame, whole in its packet
+      const head = [0xff, 0xf1, 0x50, 0x80, size >> 3, (size & 7) << 5 | 0x1f, 0xfc];
+      return packet(0x101, [...pes(0xc0, 8 + size, time), ...head, ...List.filled(size - 7, 0x55)]);
+    case 3:
+      final sets = [
+        ...[0, 0, 1, ..._sps, 0, 0, 1, ..._pps],
+        if (mark.isNotEmpty) ...[0, 0, 1, ...mark],
+      ];
+      final picture = [
+        ...pes(0xe0, 0, time),
+        ...[0, 0, 1, 9, 0xf0],
+        if (frame % 50 == 0) ...sets,
+        ...[0, 0, 1, frame == 0 ? 0x65 : 0x41, frame == 0 ? 0x88 : (frame % 50 == 0 ? slice : 0x9a)],
+      ];
+      return packet(0x100, [...picture, ...List.filled(184 - picture.length, 0x55)]);
+    default:
+      return packet(0x100, List.filled(184, 0x55), start: false);
+  }
+}
+
 void main() {
   for (final (name, codec, languages) in [
     ('film_h265.ts', 'hev1.1.6.L', ['es', 'spa']), // open GOPs, two tracks of sound
@@ -127,6 +189,48 @@ void main() {
       });
     });
   }
+
+  group('H.264 with no IDR but the first, and nothing marked', () {
+    /// The film, 5 minutes of it, and how many reads it took so far.
+    Future<(TsFilm, int Function())> open({List<int> mark = const [], int slice = 0x9a}) async {
+      var reads = 0;
+      final film = await TsFilm.open((start, end) async {
+        reads++;
+        final out = BytesBuilder(copy: false);
+        for (var n = start ~/ 188; n * 188 < end; n++) {
+          out.add(_openGopPacket(n, mark: mark, slice: slice));
+        }
+        return out.takeBytes();
+      }, 300 * 25 * 40 * 188);
+      return (film, () => reads);
+    }
+
+    for (final (how, mark, slice) in [
+      ('a recovery point', [6, 6, 1, 0xc4, 0x80], 0x9a),
+      ('a recovery point after another message', [6, 1, 1, 0x34, 6, 1, 0xc4, 0x80], 0x9a),
+      ('I slices', <int>[], 0x88),
+    ]) {
+      test('$how is where a segment starts', () async {
+        final (film, reads) = await open(mark: mark, slice: slice);
+        final before = reads();
+        final v = _frames((await film.segment(20)).video);
+        expect((v.first.key, v.first.dts), (true, 200 * 90000));
+        expect(v, hasLength(250));
+        expect(reads() - before, lessThan(20));
+      });
+    }
+
+    test('with none of them, a jump and the segments after it do not go back to the start', () async {
+      final (film, reads) = await open();
+      final before = reads();
+      for (var n = 20; n < 26; n++) {
+        final v = _frames((await film.segment(n)).video);
+        expect(v.last.dts / 90000, greaterThan((n + 1) * TsFilm.step - 2));
+        expect(v.length, lessThan(5 * 250), reason: 'segment $n');
+      }
+      expect(reads() - before, lessThan(60));
+    });
+  });
 
   test('the sound asked for, else the first', () async {
     final file = _file('film_h265.ts', nulls: 0);
