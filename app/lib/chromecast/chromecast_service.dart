@@ -105,9 +105,10 @@ class ChromecastService {
   /// leaves the receiver's app running when a newer one goes to the same device, which joins it.
   String? _castingTo;
 
-  /// The TVs still being told to stop, by the device's id: a cast to one of them waits for it, as a
-  /// late STOP would end the receiver's app it joined.
-  final _stopping = <String, Future<void>>{};
+  /// The TVs still being told to stop, by their address: a cast to one of them waits for it, as a
+  /// late STOP would end the receiver's app it joined. Not by the id, which is another for the same
+  /// TV found on the network and typed by hand.
+  final _stopping = <(String, int), Future<void>>{};
 
   /// Looks for Chromecasts while "Send to" shows them, until [stopDiscovery]: each time afresh, so
   /// a search that failed or stalled before gets another go rather than none until a restart. On
@@ -170,7 +171,7 @@ class ChromecastService {
     var plan = planFor(item);
     if (!plan.castable) throw ChromecastRefused(plan);
     await _stopCurrent();
-    await _stopping[device.id];
+    await _stopping[(device.host, device.port)];
     final session = await CastSession.connect(device.host, port: device.port);
     // Stopped, or another cast asked for, while it connected: the TV does not start. A newer one
     // to this same TV has joined the receiver's app: let go of it without stopping it
@@ -487,13 +488,13 @@ class ChromecastService {
     current.value = null;
     _quiet(cast);
     _keepAwake(false);
-    final id = cast.device.id;
+    final at = (cast.device.host, cast.device.port);
     late final Future<void> told;
-    told = _stopping[id] = cast.session
+    told = _stopping[at] = cast.session
         .stop()
         .catchError((Object e) => debugPrint('chromecast: stop: $e')) // the TV is gone anyway
         .whenComplete(() {
-          if (identical(_stopping[id], told)) _stopping.remove(id);
+          if (identical(_stopping[at], told)) _stopping.remove(at);
         });
     await cast._relay?.close();
     await told.timeout(stopWait, onTimeout: () {});

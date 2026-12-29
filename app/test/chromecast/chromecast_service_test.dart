@@ -142,15 +142,16 @@ void main() {
     expect(clock.elapsed, lessThan(ChromecastService.stopWait + const Duration(seconds: 3)));
     expect(service.current.value, isNull);
 
-    // The same TV again: not before the stop, which would end what it joined, is through
+    // The same TV again, by its address this time: not before the stop, which would end what it
+    // joined, is through
+    final typed = parseCastAddress('127.0.0.1:${fake.port}')!;
     var failed = false;
+    final tried = held.length;
     final again = expectLater(
-      service.cast(device, _movie('2')).whenComplete(() => failed = true),
+      service.cast(typed, _movie('2')).whenComplete(() => failed = true),
       throwsA(isA<CastException>()),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final tried = held.length;
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    await Future<void>.delayed(const Duration(seconds: 1));
     expect((held.length, failed), (tried, false), reason: 'no connection of its own yet');
     // Another TV has nothing to wait for
     clock.reset();
