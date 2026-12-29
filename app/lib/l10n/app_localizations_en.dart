@@ -451,6 +451,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get removeFromContinue => 'Removed from Continue watching';
 
   @override
+  String get deletePlaylistLibrary => 'Every profile\'s favorites and history in it go too.';
+
+  @override
   String get deletePlaylistEverywhere => 'With sync on, it goes from all the devices of this account.';
 
   @override

@@ -455,6 +455,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get removeFromContinue => 'Quitado de «Continuar viendo»';
 
   @override
+  String get deletePlaylistLibrary => 'Se borran también los favoritos y el historial que cada perfil tiene en ella.';
+
+  @override
   String get deletePlaylistEverywhere =>
       'Con la sincronización activa, se quita de todos los dispositivos de esta cuenta.';
 

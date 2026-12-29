@@ -866,6 +866,12 @@ abstract class AppLocalizations {
   /// **'Removed from Continue watching'**
   String get removeFromContinue;
 
+  /// No description provided for @deletePlaylistLibrary.
+  ///
+  /// In en, this message translates to:
+  /// **'Every profile\'s favorites and history in it go too.'**
+  String get deletePlaylistLibrary;
+
   /// No description provided for @deletePlaylistEverywhere.
   ///
   /// In en, this message translates to:

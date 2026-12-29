@@ -169,12 +169,13 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     ];
     final notes = [
       if (combined.isNotEmpty) l.deletePlaylistInCombined(combined.length, combined.join(', ')),
+      l.deletePlaylistLibrary,
       if (SyncService.instance.signedIn) l.deletePlaylistEverywhere,
     ];
     final ok = await showConfirm(
       context,
       title: l.deletePlaylistQuestion(p.name),
-      message: notes.isEmpty ? null : notes.join('\n\n'),
+      message: notes.join('\n\n'),
       confirmLabel: l.delete,
     );
     if (!ok) return;

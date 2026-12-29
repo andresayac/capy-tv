@@ -221,6 +221,7 @@
   "clearHistory": "Clear watch history",
   "clearHistoryQuestion": "Clear what this profile watched in this playlist? With sync, on all your devices too.",
   "removeFromContinue": "Removed from Continue watching",
+  "deletePlaylistLibrary": "Every profile's favorites and history in it go too.",
   "deletePlaylistEverywhere": "With sync on, it goes from all the devices of this account.",
   "historyCleared": "Watch history cleared",
   "loadingCatalog": "Loading the full catalog…",

@@ -128,6 +128,7 @@
   "clearHistory": "Borrar historial de reproducción",
   "clearHistoryQuestion": "¿Borrar lo que vio este perfil en esta lista? Con sincronización, también en todos tus dispositivos.",
   "removeFromContinue": "Quitado de «Continuar viendo»",
+  "deletePlaylistLibrary": "Se borran también los favoritos y el historial que cada perfil tiene en ella.",
   "deletePlaylistEverywhere": "Con la sincronización activa, se quita de todos los dispositivos de esta cuenta.",
   "historyCleared": "Historial borrado",
   "loadingCatalog": "Cargando el catálogo completo…",
