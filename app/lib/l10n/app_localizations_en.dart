@@ -2101,6 +2101,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateDamaged => 'The download arrived damaged and was thrown away. Try again.';
 
   @override
+  String get updateUnsigned =>
+      'The server has a newer version, but it is not signed by the maker of this app, so it is not installed.';
+
+  @override
   String updateTo(String version) {
     return 'Update to $version';
   }

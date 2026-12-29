@@ -170,3 +170,17 @@ func TestTheWindowsInstallerIsHandedOutAsTheAPKsAre(t *testing.T) {
 	expect(t, "the installer", string(got), "installer")
 	expect(t, "said to be a program", res.Header.Get("Content-Type"), "application/vnd.microsoft.portable-executable")
 }
+
+func TestTheOwnersSignatureGoesWithTheInstaller(t *testing.T) {
+	s, _ := releaseServer(t, map[string]string{
+		"app.json": `{"version": "0.2.0", "build": 412, "files": {"arm64-v8a": "CapyTV-64bit.apk", "windows-x64": "CapyTV-Setup.exe"},
+			"signatures": {"windows-x64": "c2lnbmF0dXJl"}}`,
+		"CapyTV-64bit.apk": "sixty-four",
+		"CapyTV-Setup.exe": "installer",
+	})
+	_, body := s.call("GET", "/v1/app", nil, s.signUp("a@example.com"))
+	files := body["files"].(map[string]any)
+	expect(t, "the installer's", files["windows-x64"].(map[string]any)["signature"], any("c2lnbmF0dXJl"))
+	_, has := files["arm64-v8a"].(map[string]any)["signature"]
+	expect(t, "one for the APK, which has none", has, false)
+}

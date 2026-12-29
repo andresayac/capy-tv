@@ -2138,6 +2138,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get updateDamaged => 'La descarga llegó dañada y se descartó. Prueba de nuevo.';
 
   @override
+  String get updateUnsigned =>
+      'El servidor tiene una versión más nueva, pero no lleva la firma de quien hizo esta app, así que no se instala.';
+
+  @override
   String updateTo(String version) {
     return 'Actualizar a $version';
   }

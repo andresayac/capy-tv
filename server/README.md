@@ -274,6 +274,15 @@ as is when the update is offered.
 Releases are for signed-in devices only: the APKs carry the keys built into your builds (TMDB's).
 The APKs must be signed with the key of the installed app, or Android refuses them.
 
+Windows has no such rule: a Windows app built without an update key runs whatever installer this
+server gives it, checked only against a SHA-256 that comes from the server too. Whoever gets into
+the server, or in between when its address is a plain `http://` one, could then run a program of
+theirs on each computer signed in that accepts the update, and read there what the server itself
+never can. To prevent it, sign the updates and build the Windows app with the public key, as in
+[development.md](../docs/development.md#signed-updates). The signature goes in `app.json`, in
+`"signatures": {"windows-x64": "..."}`, and this server only passes it on; one from before leaves it
+out, and those apps then refuse the update until the server is renewed.
+
 To install the app on a device that has no session yet, such as a Fire TV with Downloader, a
 signed-in device asks for an **install link** (Settings → About → *Install on another device*):
 an address like `sync.example.com/i/K7Q3X` to type there, and its QR. The code is 5 letters and
@@ -425,7 +434,7 @@ URL.
 | `DELETE /v1/account` | → 204 (removes the account, its sessions and items) |
 | `GET /v1/live` | WebSocket: `{"type":"hello","rev":n}`, then `{"type":"changed","rev":n}` whenever another device writes |
 | `GET /v1/ai` | → `{model}`: the language model the server offers · 404 `no_ai` |
-| `GET /v1/app` | → `{version, build, notes?, files: {abi: {name, size, sha256}}}`: the app release in `APP_DIR` · 404 `no_app` |
+| `GET /v1/app` | → `{version, build, notes?, files: {abi: {name, size, sha256, signature?}}}`: the app release in `APP_DIR` · 404 `no_app` |
 | `GET /v1/app/{file}` | the APK, with `Range` to go on with a download that was cut · 404 `no_file` |
 | `POST /v1/app/link` | → 201 `{code, expires}`: an install link, `/i/{code}`, for 30 minutes · 404 `no_app` · 429 (10 an hour per account) · 503 `busy` (100 alive) |
 | `GET /i/{code}` | no session: an HTML page (by `Accept-Language`, Spanish or English) with the app's version and a link per file of the release; the code in any case, `/I/` too · 404 page when unknown or expired · 429 page after 10 unknown codes in 10 minutes from an address (an IPv6 `/64`), or 1,000 from all of them |

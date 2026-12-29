@@ -610,6 +610,7 @@
   "openSettings": "Abrir ajustes",
   "updateFailed": "La actualización no se completó. Prueba de nuevo en un momento.",
   "updateDamaged": "La descarga llegó dañada y se descartó. Prueba de nuevo.",
+  "updateUnsigned": "El servidor tiene una versión más nueva, pero no lleva la firma de quien hizo esta app, así que no se instala.",
   "updateTo": "Actualizar a {version}",
   "appVersion": "Versión {version}",
   "checkUpdates": "Buscar actualizaciones",

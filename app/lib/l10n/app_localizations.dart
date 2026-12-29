@@ -3710,6 +3710,12 @@ abstract class AppLocalizations {
   /// **'The download arrived damaged and was thrown away. Try again.'**
   String get updateDamaged;
 
+  /// No description provided for @updateUnsigned.
+  ///
+  /// In en, this message translates to:
+  /// **'The server has a newer version, but it is not signed by the maker of this app, so it is not installed.'**
+  String get updateUnsigned;
+
   /// No description provided for @updateTo.
   ///
   /// In en, this message translates to:

@@ -28,6 +28,7 @@ repository root, lists them: copy it to `.env` (git-ignored) and fill in what yo
 | `TMDB_API_KEY` | Trending titles, posters and trailers. Free for non-commercial use (themoviedb.org → Settings → API). It is the short "API Key" (32 letters and digits), not the long "API Read Access Token", which the apps cannot use. |
 | `SYNC_SERVER` | The sync server the sign-in form starts with, so your own builds come ready for your server. Anyone can still type another one. |
 | `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | A language model for recommendations, for your own copies (see [features.md](features.md#recommendations-for-each-profile-optional-with-ai)). |
+| `UPDATE_PUBLIC_KEY` | For Windows: the only key whose updates the app takes (see [Signed updates](#signed-updates)). |
 
 ```sh
 flutter run -d windows --dart-define-from-file=../.env
@@ -100,6 +101,38 @@ tool/build_windows.sh        # CapyTV-Setup.exe at the repository root, and in r
 
 It installs for the person using the computer, with no administrator asked. Code:
 `app/windows/installer/capy_tv.iss`.
+
+### Signed updates
+
+Android only updates an app with an APK signed with the same key. Windows runs any installer, so
+without what follows a Windows app trusts whatever its sync server gives it as an update. To have
+it take only yours:
+
+1. Make a key pair, once, in a file outside any repository (the script refuses otherwise), after
+   `flutter pub get`:
+
+   ```sh
+   cd app
+   dart tool/release_key.dart new ~/capy-tv-release.key    # prints UPDATE_PUBLIC_KEY=...
+   ```
+
+2. Put the `UPDATE_PUBLIC_KEY=...` it prints in `.env`. It is no secret: it goes into the app.
+3. Build giving the private key in the environment, which signs the installer in `app.json`:
+
+   ```sh
+   RELEASE_KEY=$(cat ~/capy-tv-release.key) tool/build_windows.sh
+   ```
+
+   For the releases on GitHub: `RELEASE_KEY` as a secret and `UPDATE_PUBLIC_KEY` as a variable
+   (Settings → Secrets and variables → Actions). With either of them, a release whose key is missing
+   or is not the public one's stops.
+4. Update the sync server before the apps: one from before the signatures leaves them out, and the
+   Windows apps with the key then take no update until it is renewed.
+
+The signature (Ed25519) covers the build number, the file's name and its SHA-256. Apps from before,
+with no key, still update to a signed release, and ask for the signature from then on. Never put the
+private key in `.env` or in the repository, and keep a copy: without it, those apps take no more
+updates, and each computer has to be given a new installer by hand.
 
 ## Linux and macOS
 
@@ -190,6 +223,7 @@ Secrets and variables → Actions):
 | `TIZEN_AUTHOR_CERT` | The Samsung TV package's author certificate, in base64 (`base64 -w0 author.p12`) |
 | `TIZEN_AUTHOR_PASSWORD` | Its password |
 | `TMDB_API_KEY` | Optional: trending titles, posters and trailers |
+| `RELEASE_KEY` | Optional: signs the Windows installer (see [Signed updates](#signed-updates)) |
 
 The author certificate is made once with the Tizen tools:
 `tizen certificate -a "<your name>" -p <password> -f author -- .` leaves `author.p12` in the folder.

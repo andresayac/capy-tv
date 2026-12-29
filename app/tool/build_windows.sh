@@ -9,10 +9,17 @@
 # build number (BUILD_NUMBER overrides it). A release of another number keeps no installer: one
 # offered under a newer number than it has would be offered again and again.
 #
+# With UPDATE_PUBLIC_KEY in ../.env, the app takes only updates signed with that key; RELEASE_KEY in
+# the environment, the private one, signs this one (see docs/development.md, "Signed updates").
+#
 # Needs Inno Setup 6 (winget install JRSoftware.InnoSetup), besides what flutter build windows
 # needs (see README).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# For the signing alone: not for what the build runs
+key=${RELEASE_KEY:-}
+unset RELEASE_KEY
 
 iscc=$(command -v iscc || true)
 for candidate in "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe" \
@@ -37,7 +44,7 @@ defines=$(mktemp)
 out=$(mktemp -d)
 trap 'rm -f "$defines"; rm -rf "$out"' EXIT
 if [ -f ../.env ]; then
-  grep -E '^(TMDB_API_KEY|SYNC_SERVER|AI_BASE_URL|AI_MODEL|AI_API_KEY)=' ../.env > "$defines" || true
+  grep -E '^(TMDB_API_KEY|SYNC_SERVER|AI_BASE_URL|AI_MODEL|AI_API_KEY|UPDATE_PUBLIC_KEY)=' ../.env > "$defines" || true
 else
   echo "WARNING: no ../.env, so this build has no TMDB key and no sync server built in" >&2
 fi
@@ -57,9 +64,16 @@ echo "Ready: CapyTV-Setup.exe at the repository root"
 
 if [ "$build" = "$published" ]; then
   cp "$out/CapyTV-Setup.exe" ../release/app/CapyTV-Setup.exe
-  # In the manifest once, beside the APKs: an entry left from before goes first
-  sed -i -e 's/"windows-x64": *"[^"]*", *//; s/, *"windows-x64": *"[^"]*"//' \
+  # In the manifest once, beside the APKs: an entry left from before goes first, and its signature
+  sed -i -e 's/, *"signatures": *{[^}]*}//' \
+    -e 's/"windows-x64": *"[^"]*", *//; s/, *"windows-x64": *"[^"]*"//' \
     -e 's/"files": *{/"files": {"windows-x64": "CapyTV-Setup.exe", /; s/, *}/}/' ../release/app/app.json
+  public=$(sed -n 's/^UPDATE_PUBLIC_KEY=//p' "$defines" | tr -d "\"' \r")
+  if [ -n "$key" ]; then
+    RELEASE_KEY=$key UPDATE_PUBLIC_KEY=$public dart tool/release_key.dart sign ../release/app/app.json
+  elif [ -n "$public" ]; then
+    echo "WARNING: no RELEASE_KEY, so this installer is not signed: the apps built with UPDATE_PUBLIC_KEY will not take it" >&2
+  fi
   echo "For the sync server: release/app/ (now with CapyTV-Setup.exe as windows-x64)"
 else
   echo "Not added to release/app/: its build is ${published:-none}, this one $build" >&2

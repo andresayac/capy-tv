@@ -44,7 +44,7 @@ class _AppVersion extends StatelessWidget {
     final release = AppUpdate.available.value;
     if (!context.mounted) return;
     release == null
-        ? messenger.showSnackBar(SnackBar(content: Text(l.upToDate)))
+        ? messenger.showSnackBar(SnackBar(content: Text(AppUpdate.unsigned ? l.updateUnsigned : l.upToDate)))
         : await showAppUpdate(context, release);
   }
 

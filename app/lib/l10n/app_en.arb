@@ -1309,6 +1309,7 @@
   "openSettings": "Open settings",
   "updateFailed": "The update didn't go through. Try again in a moment.",
   "updateDamaged": "The download arrived damaged and was thrown away. Try again.",
+  "updateUnsigned": "The server has a newer version, but it is not signed by the maker of this app, so it is not installed.",
   "updateTo": "Update to {version}",
   "@updateTo": {
     "placeholders": {

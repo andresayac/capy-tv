@@ -23,7 +23,8 @@ import (
 //	 "files": {"arm64-v8a": "CapyTV-64bit.apk", "armeabi-v7a": "CapyTV-32bit.apk"}}
 //
 // one file per processor, by Android's ABI names ("universal" for one for all), and the Windows
-// installer of the app's tool/build_windows.sh as "windows-x64" (CapyTV-Setup.exe). A device asks
+// installer of the app's tool/build_windows.sh as "windows-x64" (CapyTV-Setup.exe), whose signature
+// (the app's tool/release_key.dart), if any, is in "signatures" by the same name. A device asks
 // GET /v1/app and, when the build there is newer than its own, offers it, then downloads its file
 // from GET /v1/app/{file}. Both for signed-in devices only: the APKs carry what the owner built
 // into them (the TMDB key); a device without a session gets them through a temporary install
@@ -42,6 +43,9 @@ type releaseFile struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"` // hex; the device checks what it downloaded against it
+	// Of the owner's key, as the manifest has it: the Windows app may ask for it, as a hash from
+	// this server proves nothing about this server
+	Signature string `json:"signature,omitempty"`
 }
 
 func (r *release) has(name string) bool {
@@ -90,10 +94,11 @@ func (r *releases) current() (*release, error) {
 		return nil, err
 	}
 	var m struct {
-		Version string            `json:"version"`
-		Build   int               `json:"build"`
-		Notes   string            `json:"notes"`
-		Files   map[string]string `json:"files"`
+		Version    string            `json:"version"`
+		Build      int               `json:"build"`
+		Notes      string            `json:"notes"`
+		Files      map[string]string `json:"files"`
+		Signatures map[string]string `json:"signatures"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("%s: %w", releaseManifest, err)
@@ -114,6 +119,7 @@ func (r *releases) current() (*release, error) {
 		if err != nil {
 			return nil, err
 		}
+		file.Signature = m.Signatures[abi]
 		rel.Files[abi] = file
 	}
 	if len(rel.Files) == 0 {
@@ -158,7 +164,7 @@ func (r *releases) describe(root *os.Root, name string) (releaseFile, error) {
 }
 
 // appRelease answers the release the server has: {version, build, notes?, files: {abi: {name,
-// size, sha256}}} · 404 no_app.
+// size, sha256, signature?}}} · 404 no_app.
 func (a *API) appRelease(w http.ResponseWriter, _ *http.Request, _ auth) {
 	rel, err := a.releases.current()
 	if !ok(w, err) {

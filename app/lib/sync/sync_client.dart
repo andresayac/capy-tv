@@ -257,7 +257,7 @@ class SyncClient {
   }
 
   /// The app release the server has, as it sends it ({version, build, notes?, files: {abi: {name,
-  /// size, sha256}}}), or null when it has none.
+  /// size, sha256, signature?}}}), or null when it has none.
   Future<Map<String, dynamic>?> release() async {
     try {
       return await _call('GET', 'v1/app');
