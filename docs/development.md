@@ -124,8 +124,9 @@ it take only yours:
    ```
 
    For the releases on GitHub: `RELEASE_KEY` as a secret and `UPDATE_PUBLIC_KEY` as a variable
-   (Settings → Secrets and variables → Actions). With either of them, a release whose key is missing
-   or is not the public one's stops.
+   (Settings → Secrets and variables → Actions). A release stops when it has the public key and not
+   the private one, or when they are not a pair. With `RELEASE_KEY` alone it is signed, but its
+   Windows app takes any update.
 4. Update the sync server before the apps: one from before the signatures leaves them out, and the
    Windows apps with the key then take no update until it is renewed.
 

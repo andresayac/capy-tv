@@ -42,6 +42,11 @@ void main() {
       final inside = File('${dir.path}/clone/app/release.key');
       await expectLater(newReleaseKey(inside), throwsFormatException);
       expect(inside.existsSync(), isFalse);
+      // Written from inside the clone, but out of it
+      final beside = File('${dir.path}/clone/app/../../beside.key');
+      Directory('${dir.path}/clone/app').createSync();
+      await newReleaseKey(beside);
+      expect(File('${dir.path}/beside.key').existsSync(), isTrue);
       final before = key.readAsStringSync();
       await expectLater(newReleaseKey(key), throwsA(isA<FileSystemException>()));
       expect(key.readAsStringSync(), before);

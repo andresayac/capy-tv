@@ -24,8 +24,12 @@ Future<void> main(List<String> args) async {
         stdout.writeln('UPDATE_PUBLIC_KEY=$public');
       case ['sign', final path]:
         final env = Platform.environment;
-        await signManifest(File(path), env['RELEASE_KEY'] ?? '', publicKey: env['UPDATE_PUBLIC_KEY'] ?? '');
+        final public = env['UPDATE_PUBLIC_KEY'] ?? '';
+        await signManifest(File(path), env['RELEASE_KEY'] ?? '', publicKey: public);
         stdout.writeln('Signed: $path');
+        if (public.trim().isEmpty) {
+          stderr.writeln('WARNING: no UPDATE_PUBLIC_KEY, so an app built like this takes any update, signed or not');
+        }
       default:
         throw const FormatException('Usage: release_key.dart new <file> | sign <app.json>');
     }
@@ -41,7 +45,8 @@ Future<void> main(List<String> args) async {
 
 /// Makes a private key in [file] and gives its public one.
 Future<String> newReleaseKey(File file) async {
-  for (var dir = file.absolute.parent; ; dir = dir.parent) {
+  // As a URI, a path has no ".." left: "../../release.key" does not go through the clone it leaves
+  for (var dir = File.fromUri(file.absolute.uri).parent; ; dir = dir.parent) {
     // A folder in a clone, a file in a worktree
     if (FileSystemEntity.typeSync('${dir.path}/.git') != FileSystemEntityType.notFound) {
       throw FormatException('${dir.path} is a repository: keep the key outside');
