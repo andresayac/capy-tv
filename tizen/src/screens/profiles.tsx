@@ -650,7 +650,14 @@ export async function showPinPad(title: string, check?: (pin: string) => boolean
 const LENGTH = 4;
 
 function PinPad({ title, check, wrong, forgot, limited, done }: { title: string; check?: (pin: string) => boolean; wrong?: string; forgot?: boolean; limited?: boolean; done: (pin?: string) => void }) {
-  const [pin, setPin] = useState('');
+  const [pin, show] = useState('');
+  // The digits so far, apart from what is drawn: on a slow TV a second key may come before that is
+  // up to date, and one of the two would be lost
+  const typed = useRef('');
+  const setPin = (digits: string) => {
+    typed.current = digits;
+    show(digits);
+  };
   const [error, setError] = useState(false);
   const [wait, setWait] = useState(limited ? pinTries.secondsLeft() : 0);
 
@@ -661,8 +668,8 @@ function PinPad({ title, check, wrong, forgot, limited, done }: { title: string;
   }, [wait > 0]);
 
   const type = (digit: string) => {
-    if (wait > 0 || pin.length >= LENGTH) return;
-    const next = pin + digit;
+    if (wait > 0 || typed.current.length >= LENGTH) return;
+    const next = typed.current + digit;
     setError(false);
     if (next.length < LENGTH) return setPin(next);
     const ok = !check || check(next);
@@ -673,7 +680,7 @@ function PinPad({ title, check, wrong, forgot, limited, done }: { title: string;
     if (limited) setWait(pinTries.secondsLeft());
   };
 
-  const erase = () => setPin(pin.slice(0, -1));
+  const erase = () => setPin(typed.current.slice(0, -1));
 
   // Number keys, where the remote or a keyboard has them; a keyboard's Backspace and Delete erase
   useKeys((e) => {

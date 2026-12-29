@@ -63,6 +63,7 @@ PlayItem _movie(String id) => PlayItem(
 void main() {
   HttpOverrides.global = null; // real sockets
   final service = ChromecastService.instance;
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   tearDown(service.stop);
 
   test('each "Send to" looks afresh, made once, and stops looking when it closes', () async {

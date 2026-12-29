@@ -1294,6 +1294,14 @@ const typePin = async (pin) => {
     await page.keyboard.press(pin[i]);
   }
 };
+/** All its digits before the pad draws any, as quick keys on a slow TV. */
+const typePinAtOnce = (pin) => page.evaluate((digits) => {
+  for (const d of digits) {
+    const e = new KeyboardEvent('keydown', { key: d, bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'keyCode', { get: () => 48 + Number(d) });
+    (document.activeElement || document.body).dispatchEvent(e);
+  }
+}, pin);
 const pinAsked = () => page.evaluate(() => /Enter the PIN/i.test((document.querySelector('[data-layer="dialog"]') || { innerText: '' }).innerText));
 const pinWait = async () => Number((/Wait (\d+) s/.exec(await bodyText()) || [])[1] || 0);
 
@@ -1427,7 +1435,10 @@ infoDelay = 0;
 tv = await boot({ seed: { profiles: { profiles: [{ id: 'main', name: 'Dad', adult: true, at: 1 }, { id: 'k1', name: 'Kid', kids: true, at: 1 }], pin: pinOf('1234') } } });
 await until('who is watching', () => focusOn('^.?Dad'));
 await press('Enter', 1, 400);
-await typePin('1234');
+await until('the pad', pinAsked);
+await typePinAtOnce('1234');
+await until('Home', async () => !(await pinAsked()), 3000).catch(() => {});
+check('a PIN typed faster than the pad draws loses no digit', !(await pinAsked()));
 await atHome();
 await hide(true);
 await moveDate(21 * 60000);

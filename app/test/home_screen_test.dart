@@ -218,6 +218,16 @@ Future<void> _open(WidgetTester t, _Source source, {Playlist playlist = _playlis
   await _settle(t);
 }
 
+/// Real connections, but to this machine alone: a poster's made-up host fails at once, rather than
+/// when the network says there is none, which may be after the test.
+class _LoopbackOnly extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => super.createHttpClient(context)
+    ..connectionFactory = (url, _, _) => url.host == '127.0.0.1'
+        ? Socket.startConnect(url.host, url.port)
+        : throw SocketException('Not this machine: ${url.host}');
+}
+
 Finder _in(Type tab, String text) => find.descendant(of: find.byType(tab), matching: find.text(text));
 
 void main() {
@@ -322,7 +332,7 @@ void main() {
     /// Home on an M3U served here, and what updates its lists.
     Future<Future<void> Function()> onM3u(WidgetTester t) async {
       final real = HttpOverrides.current;
-      HttpOverrides.global = null; // loopback only
+      HttpOverrides.global = _LoopbackOnly();
       addTearDown(() => HttpOverrides.global = real);
       final folder = Directory.systemTemp.createTempSync('home_screen');
       addTearDown(() => folder.deleteSync(recursive: true));
