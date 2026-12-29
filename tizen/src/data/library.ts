@@ -9,9 +9,10 @@ import { t } from '../i18n';
 import { toast } from '../ui/router';
 import { deviceName, isThisDevice } from '../platform/tv';
 import { Notifier } from '../ui/components';
+import { plainEpgId } from './epg_ids';
 import { keepsOver } from './keeps_over';
 import { cleanEpisodeTitle, Episode, Movie, Series } from './models';
-import { LiveChannel } from './source';
+import { ContentSource, LiveChannel } from './source';
 import { versionKey } from './titles';
 
 let storageTold = false;
@@ -77,6 +78,9 @@ export function refJson(r: MediaRef): MediaRef {
   for (const k of ['image', 'ext', 'url', 'seriesId', 'seriesTitle', 'season', 'number', 'tmdb', 'year', 'epg'] as const) {
     if (r[k] !== undefined && r[k] !== null) out[k] = r[k];
   }
+  // The guide's own id. A channel's shift is not kept, as the Flutter app does not: the list has it,
+  // and the two would send each other theirs without end
+  if (out.epg !== undefined) out.epg = plainEpgId(String(out.epg));
   return out as unknown as MediaRef;
 }
 
@@ -159,13 +163,44 @@ export class Library extends Notifier {
   private forgot: Times = {}; // key → when it was removed from the history
   private cleared = 0; // when the whole history was cleared
 
-  private constructor(readonly playlistId: string, readonly profileId: string, j: Record<string, unknown>) {
+  /**
+   * [list]: the open playlist's, which says what each item saved goes by there now (see now). What is
+   * stored, merged and sent stays by the keys it was saved with: a device on an older version still
+   * finds its own there, and the two do not answer each other.
+   */
+  private constructor(readonly playlistId: string, readonly profileId: string, j: Record<string, unknown>, private list?: Pick<ContentSource, 'listed'>) {
     super();
     this.absorb(j);
   }
 
-  static load(playlistId: string, profileId: string): Library {
-    return new Library(playlistId, profileId, Library.stored(playlistId, profileId) || {});
+  static load(playlistId: string, profileId: string, list?: Pick<ContentSource, 'listed'>): Library {
+    return new Library(playlistId, profileId, Library.stored(playlistId, profileId) || {}, list);
+  }
+
+  private nows = new WeakMap<MediaRef, MediaRef>();
+
+  /** [r] as the open list has it now: its kind, id and guide id there. Itself when it is not there. */
+  private now(r: MediaRef): MediaRef {
+    if (!this.list || !this.list.listed) return r;
+    const known = this.nows.get(r);
+    if (known) return known;
+    const at = this.list.listed(r);
+    const now = at && (at.kind !== r.kind || at.id !== r.id || at.epgId !== r.epg) ? { ...r, kind: at.kind, id: at.id, epg: at.epgId } : r;
+    this.nows.set(r, now);
+    return now;
+  }
+
+  /** What is shown: the favorites and the history as the list has them now, each once, the latest. */
+  private shown: { favs: MediaRef[]; keys: Record<string, true>; hist: HistoryEntry[] } | null = null;
+
+  private get mine() {
+    if (this.shown) return this.shown;
+    const keys: Record<string, true> = {};
+    const seen: Record<string, true> = {};
+    const first = (of: Record<string, true>, r: MediaRef) => !of[refKey(r)] && (of[refKey(r)] = true);
+    const favs = this.favs.map((f) => this.now(f)).filter((f) => first(keys, f));
+    const hist = this.hist.map((h) => (this.now(h.ref) === h.ref ? h : { ...h, ref: this.now(h.ref) })).filter((h) => first(seen, h.ref));
+    return (this.shown = { favs, keys, hist });
   }
 
   /** What is stored for the playlist and profile, as saved (for backups and sync). */
@@ -259,6 +294,7 @@ export class Library extends Notifier {
   }
 
   private sort(): void {
+    this.shown = null; // everything that changes comes by here
     this.favs.sort((a, b) => latestFirst(this.favAt[refKey(a)], refKey(a), this.favAt[refKey(b)], refKey(b)));
     this.hist.sort((a, b) => latestFirst(a.at, refKey(a.ref), b.at, refKey(b.ref)));
   }
@@ -268,18 +304,23 @@ export class Library extends Notifier {
   }
 
   favorites(kind: MediaKind): MediaRef[] {
-    return this.favs.filter((f) => f.kind === kind);
+    return this.mine.favs.filter((f) => f.kind === kind);
   }
 
   /** [r] in My list: itself, or another copy of its title (another language or quality). */
   isFavorite(r: MediaRef): boolean {
-    return this.favAt[refKey(r)] !== undefined || (r.kind !== 'live' && this.favoriteCopies(r).length > 0);
+    return this.mine.keys[refKey(this.now(r))] || (r.kind !== 'live' && this.favoriteCopies(r).length > 0);
   }
 
+  /** Those of the favorites that are [r], as they were saved. */
   private favoriteCopies(r: MediaRef): MediaRef[] {
-    const k = refKey(r);
-    const title = titleKey(r); // a channel's is itself
-    return this.favs.filter((f) => refKey(f) === k || (f.kind === r.kind && titleKey(f) === title));
+    const own = this.now(r);
+    const k = refKey(own);
+    const title = titleKey(own); // a channel's is itself
+    return this.favs.filter((f) => {
+      const now = this.now(f);
+      return refKey(now) === k || (now.kind === own.kind && titleKey(now) === title);
+    });
   }
 
   /**
@@ -296,20 +337,29 @@ export class Library extends Notifier {
         delete this.favAt[k];
       }
     } else {
-      const k = refKey(r);
+      const k = refKey(this.now(r));
+      const other = this.favs.filter((f) => refKey(f) === k)[0];
+      if (other) {
+        // Another entry of the list, saved when the two shared an id: it goes to its own key
+        const own = refJson(this.now(other));
+        const to = refKey(own);
+        this.favs = this.favs.filter((f) => f !== other && refKey(f) !== to).concat(own);
+        this.favAt[to] = Math.max(this.favAt[k], this.favAt[to] || 0, (this.unfav[to] || 0) + 1);
+        delete this.unfav[to];
+      }
       // After any marker from another device whose clock runs ahead
-      this.favAt[k] = Math.max(Date.now(), (this.unfav[k] || 0) + 1);
+      this.favAt[k] = Math.max(Date.now(), (this.unfav[k] || 0) + 1, (this.favAt[k] || 0) + 1);
       delete this.unfav[k];
-      this.favs.unshift(refJson(r));
+      this.favs.unshift(refJson(this.now(r)));
     }
     this.save();
   }
 
   get history(): HistoryEntry[] {
-    return this.hist.slice();
+    return this.mine.hist.slice();
   }
 
-  /** Everything this library refers to: favorites, then history. */
+  /** Everything this library refers to, as it was saved: favorites, then history. */
   get refs(): MediaRef[] {
     return this.favs.concat(this.hist.map((h) => h.ref));
   }
@@ -335,11 +385,12 @@ export class Library extends Notifier {
    * language goes on in another from there).
    */
   entry(r: MediaRef): HistoryEntry | undefined {
+    r = this.now(r);
     const k = refKey(r);
-    const own = this.hist.filter((h) => refKey(h.ref) === k)[0];
+    const own = this.mine.hist.filter((h) => refKey(h.ref) === k)[0];
     if (own || r.kind === 'live' || r.kind === 'series') return own;
     const title = titleKey(r);
-    return this.hist.filter((h) => h.ref.kind === r.kind && titleKey(h.ref) === title)[0];
+    return this.mine.hist.filter((h) => h.ref.kind === r.kind && titleKey(h.ref) === title)[0];
   }
 
   /**
@@ -348,7 +399,7 @@ export class Library extends Notifier {
    */
   get continueWatching(): HistoryEntry[] {
     const seen: Record<string, true> = {};
-    return this.hist.filter((h) => {
+    return this.mine.hist.filter((h) => {
       // A series by its latest episode: one finished after it was left means it was not left there
       const k = h.ref.kind === 'episode' ? seriesKey(h.ref) : titleKey(h.ref);
       if (seen[k]) return false;
@@ -359,19 +410,30 @@ export class Library extends Notifier {
 
   /** What was left half watched on another device a short while ago, to go on with here. */
   leftElsewhere(within = 12 * 60 * 60 * 1000): HistoryEntry | undefined {
-    const h = this.hist.filter((x) => x.ref.kind !== 'live')[0];
+    const h = this.mine.hist.filter((x) => x.ref.kind !== 'live')[0];
     if (!h || !resumable(h) || !h.dev || isThisDevice(h.dev)) return undefined;
     const ago = Date.now() - h.at;
     return ago > within || ago < -5 * 60 * 1000 ? undefined : h; // a clock a bit ahead is fine
   }
 
   recent(kind: MediaKind): MediaRef[] {
-    return this.hist.filter((h) => h.ref.kind === kind).map((h) => h.ref);
+    return this.mine.hist.filter((h) => h.ref.kind === kind).map((h) => h.ref);
   }
 
   /** Records that [r] was watched up to [pos]; moves it to the top of the history. [quiet] for the progress noted every few seconds during playback. */
   record(r: MediaRef, pos = 0, dur = 0, quiet = false): void {
+    r = this.now(r);
     const k = refKey(r);
+    // Another entry of the list, saved when the two shared an id: it goes to its own key
+    const other = this.hist.filter((h) => refKey(h.ref) === k && refKey(this.now(h.ref)) !== k)[0];
+    if (other) {
+      const own = entryJson({ ...other, ref: this.now(other.ref) });
+      const to = refKey(own.ref);
+      if (own.at > (this.forgot[to] || 0) && !this.hist.some((h) => refKey(h.ref) === to && h.at >= own.at)) {
+        this.hist = this.hist.filter((h) => refKey(h.ref) !== to).concat(own);
+        this.sort(); // trim goes by the order
+      }
+    }
     // Strictly after the latest entry and after any marker from a device whose clock runs ahead
     const latestAt = this.hist.length ? this.hist[0].at : 0;
     const at = Math.max(Date.now(), Math.max(latestAt, this.cleared, this.forgot[k] || 0) + 1);
@@ -387,10 +449,13 @@ export class Library extends Notifier {
    * watched (the finished ones say where it is up to).
    */
   forget(r: MediaRef): void {
-    const goes = (x: HistoryEntry) =>
-      r.kind === 'episode'
-        ? x.ref.kind === 'episode' && seriesKey(x.ref) === seriesKey(r) && resumable(x)
-        : x.ref.kind === r.kind && titleKey(x.ref) === titleKey(r);
+    r = this.now(r);
+    const goes = (x: HistoryEntry) => {
+      const own = this.now(x.ref);
+      return r.kind === 'episode'
+        ? own.kind === 'episode' && seriesKey(own) === seriesKey(r) && resumable(x)
+        : own.kind === r.kind && titleKey(own) === titleKey(r);
+    };
     for (const x of this.hist.filter(goes)) this.forgot[refKey(x.ref)] = Math.max(Date.now(), x.at + 1);
     this.hist = this.hist.filter((x) => !goes(x));
     this.save();

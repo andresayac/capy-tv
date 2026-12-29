@@ -9,8 +9,11 @@ import { language } from '../i18n';
 import { log } from '../log';
 import { Notifier } from '../ui/components';
 import { cacheAge, pruneCache, readCacheParts, writeCache } from './cache';
+import { partEpgId, plainEpgId } from './epg_ids';
 import { EpgEntry } from './source';
 import { guideName } from './titles';
+
+export { parseTvgShift, partEpgId } from './epg_ids';
 
 const key = (id: string) => id.trim().toLowerCase();
 
@@ -29,28 +32,6 @@ export interface GuideChannel {
   names: string[];
   /** Minutes its times move: M3U's tvg-shift. */
   shift?: number;
-}
-
-/**
- * M3U's tvg-shift (app/lib/data/epg.dart parseTvgShift): hours, maybe with a fraction ("-5",
- * "+1.5", "5,5"), as minutes; 0 when it is not one.
- */
-export function parseTvgShift(raw?: string): number {
-  const s = (raw || '').trim().replace(',', '.').replace(/^\+/, '');
-  if (!/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(s)) return 0;
-  const hours = parseFloat(s);
-  if (Math.abs(hours) > 24) return 0;
-  // Halves away from zero, as Dart rounds; never a -0
-  return Math.round(Math.abs(hours) * 60) * (hours < 0 ? -1 : 1) || 0;
-}
-
-/**
- * A channel's guide id in a combined list's provider [part]: one that is only a number is that
- * provider's own, and is told apart from another's ("1~101"); one in words is shared
- * (app/lib/data/epg.dart, partEpgId).
- */
-export function partEpgId(part: number, id: string | undefined): string | undefined {
-  return id === undefined || !/^\s*\d+\s*$/.test(id) ? id : `${part}~${id.trim()}`;
 }
 
 export class EpgGuide {
@@ -124,7 +105,8 @@ export class EpgGuide {
    * scanner). A channel whose id the guide does not have (or that has none, and goes by its name)
    * takes the programmes and logo of the first channel of the guide that the guide gives one of its
    * names, alike only in case, accents and marks such as HD. Each channel's times move by its own
-   * shift on top of [shift], the playlist's, in minutes. Without [channels] (they could not be had)
+   * shift on top of [shift], the playlist's, in minutes; one whose id carries its shift (see
+   * shiftedEpgId) is the guide's channel of the plain id. Without [channels] (they could not be had)
    * only [shift] counts. Names are made alike a thousand at a time, the remote's keys getting
    * through in between.
    */
@@ -148,21 +130,28 @@ export class EpgGuide {
       declared.add(c[0]);
       for (let i = 1; i < c.length; i++) if (!first.has(c[i])) first.set(c[i], at);
     });
-    // Without the guide's names (a copy kept by an older version) none is found by them
-    if (!first.size) namesOf.clear();
     let programmes = this.programmes;
     let icons = this.icons;
     let made = 0;
-    for (const [k, names] of namesOf) {
-      if (this.programmes[k] || this.icons[k] || declared.has(k)) continue; // the guide has it
-      let best = -1;
-      for (const n of names) {
-        if (++made % 1000 === 0) await new Promise((r) => setTimeout(r, 0));
-        const at = first.get(guideName(n));
-        if (at !== undefined && (best < 0 || at < best)) best = at;
+    const has = (k: string) => !!(this.programmes[k] || this.icons[k]) || declared.has(k);
+    for (const [k, own] of namesOf) {
+      if (has(k)) continue; // the guide has it
+      const plain = plainEpgId(k);
+      let found = plain;
+      if (plain === k || !has(plain)) {
+        // Without the guide's names (a copy kept by an older version) none is found by them
+        if (!first.size) continue;
+        // The channel that is it without the shift brings it along when found by its name
+        const names = plain === k ? own : own.concat(namesOf.get(plain) || []);
+        let best = -1;
+        for (const n of names) {
+          if (++made % 1000 === 0) await new Promise((r) => setTimeout(r, 0));
+          const at = first.get(guideName(n));
+          if (at !== undefined && (best < 0 || at < best)) best = at;
+        }
+        if (best < 0) continue;
+        found = named[best][0];
       }
-      if (best < 0) continue;
-      const found = named[best][0];
       if (programmes === this.programmes) {
         programmes = Object.assign({}, this.programmes);
         icons = Object.assign({}, this.icons);

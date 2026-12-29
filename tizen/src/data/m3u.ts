@@ -2,11 +2,11 @@
 import { cacheAge, readCache, writeCache } from './cache';
 import { EpgGuide, GuideChannel, loadXmltv, parseTvgShift } from './epg';
 import { downloadList, holdRefresh, ListImport, listImports, refreshInBackground, releaseRefresh } from './lists';
-import { identified, groupOf, isPlaylist, m3uGuideUrls, M3uEntry, M3uEntryCounter, parseM3u, perGroup } from './m3u_parse';
+import { addressOf, identified, groupOf, isPlaylist, m3uGuideUrls, m3uHash, M3uEntry, M3uEntryCounter, parseM3u, perGroup } from './m3u_parse';
 import { isKidsCategory } from './kids';
 import { Episode, Movie, Series, SeriesDetail } from './models';
 import { BIG, offThread } from './parsing';
-import { Category, ContentSource, EpgEntry, LiveChannel, SourceException, stableHash } from './source';
+import { Category, ContentSource, EpgEntry, ListedAs, LiveChannel, SourceException, stableHash } from './source';
 
 export { m3uGuideUrl, m3uGuideUrls, m3uId, parseM3u } from './m3u_parse';
 export type { M3uEntry } from './m3u_parse';
@@ -26,12 +26,6 @@ function groups(list: M3uEntry[]): Category[] {
   }
   return out;
 }
-
-/**
- * The guide id [e] goes by: its tvg-id; with none, its name, by which the guide's own names for its
- * channels are matched (see EpgGuide.matched).
- */
-const guideIdOf = (e: M3uEntry) => e.attrs['tvg-id'] || e.attrs['tvg-name'] || e.name;
 
 /** Playlists younger than this are read from the cache instead of downloaded again. */
 const FRESH = 6 * 60 * 60 * 1000;
@@ -63,7 +57,8 @@ export class M3uSource implements ContentSource {
    */
   guideShift = 0;
 
-  constructor(readonly entries: M3uEntry[], readonly guideUrls: string[] = []) {}
+  /** [url]: where the list came from, for what was saved with an address relative to it. */
+  constructor(readonly entries: M3uEntry[], readonly guideUrls: string[] = [], private url?: string) {}
 
   /**
    * Downloads and parses the playlist at [url]. With [cached], a copy younger than FRESH is read
@@ -143,7 +138,7 @@ export class M3uSource implements ContentSource {
       entries = parseM3u(text, url);
       guide = m3uGuideUrls(text);
     }
-    if (entries.length) return new M3uSource(entries, guide);
+    if (entries.length) return new M3uSource(entries, guide, url);
     // One channel's HLS address given as the list is that channel, named after its server: its
     // lines are its qualities or pieces
     if (!/^#EXT-X-(TARGETDURATION|STREAM-INF)/m.test(text.slice(0, 65536))) return null;
@@ -188,7 +183,7 @@ export class M3uSource implements ContentSource {
         name: e.name,
         number: chno > 0 ? chno : place.get(e) || 0,
         icon: e.attrs['tvg-logo'],
-        epgId: guideIdOf(e),
+        epgId: e.guideId,
         categoryId: groupOf(e),
         archiveDays: 0, // whatever catchup-days says: catchupUrl has no address for what aired
         url: e.url,
@@ -241,29 +236,62 @@ export class M3uSource implements ContentSource {
   }
 
   movieUrl(m: Movie): string {
-    return this.current(m.id, m.url);
+    return this.current('movie', m.id, m.url);
   }
 
   /**
    * Where the entry [id] is in the list as it is now: one from the library (Continue watching, My
-   * list) keeps the address it had, whose token may have expired or whose password changed. An
-   * address still in the list is kept, so of two entries that share an id each plays its own.
+   * list) keeps the address it had, whose token may have expired or whose password changed.
    */
-  private current(id: string, saved?: string): string {
-    if (!this.byId) {
-      this.urls = new Set();
-      this.byId = new Map();
-      for (const e of this.entries) {
-        this.urls.add(e.url);
-        if (!this.byId.has(e.id)) this.byId.set(e.id, e.url);
-      }
-    }
-    if (saved && this.urls!.has(saved)) return saved;
-    return this.byId.get(id) || saved || '';
+  private current(kind: 'live' | 'movie', id: string, saved?: string): string {
+    const e = this.entryOf(kind, id, saved);
+    return e ? e.url : saved || '';
   }
 
-  private urls: Set<string> | null = null;
-  private byId: Map<string, string> | null = null;
+  /**
+   * What the item saved as [r] goes by in the list now. Its id may be from a version that hashed the
+   * address whole, or took one relative to the list as it was written, or gave two servers' streams
+   * the same one; and what that version took for a movie may be a channel.
+   */
+  listed(r: { kind: string; id: string; url?: string }): ListedAs | undefined {
+    if (r.kind !== 'live' && r.kind !== 'movie') return undefined;
+    const e = this.entryOf(r.kind, r.id, r.url);
+    return e && (e.movie ? { kind: 'movie', id: e.id } : { kind: 'live', id: e.id, epgId: e.guideId });
+  }
+
+  /**
+   * The entry saved with [id] and the address [saved]. By the address first, whole or without its
+   * token: of two entries that share an id each is its own. Then by the id, among those of its [kind],
+   * as a panel's channels and movies may have the same numbers.
+   */
+  private entryOf(kind: 'live' | 'movie', id: string, saved?: string): M3uEntry | undefined {
+    const { urls, live, movie } = this.places || (this.places = this.findPlaces());
+    const url = saved && (addressOf(saved, this.url) || saved);
+    if (url) {
+      const same = urls.get(url);
+      if (same) return same;
+      const hash = m3uHash(url);
+      const steady = live.get(hash) || movie.get(hash);
+      if (steady) return steady;
+    }
+    return (kind === 'live' ? live : movie).get(id);
+  }
+
+  private findPlaces() {
+    const urls = new Map<string, M3uEntry>();
+    const live = new Map<string, M3uEntry>();
+    const movie = new Map<string, M3uEntry>();
+    for (const e of this.entries) {
+      if (!urls.has(e.url)) urls.set(e.url, e);
+      const byId = e.movie ? movie : live;
+      if (!byId.has(e.id)) byId.set(e.id, e);
+      if (e.shared && !byId.has(e.shared)) byId.set(e.shared, e);
+    }
+    return { urls, live, movie };
+  }
+
+  /** The entries by their address and, apart, channels and movies by their id. */
+  private places: { urls: Map<string, M3uEntry>; live: Map<string, M3uEntry>; movie: Map<string, M3uEntry> } | null = null;
 
   episodeUrl(_e: Episode): string {
     throw new Error('M3U playlists have no series');
@@ -308,7 +336,7 @@ export class M3uSource implements ContentSource {
       const names = [e.name];
       const tvgName = e.attrs['tvg-name'];
       if (tvgName && tvgName !== e.name) names.push(tvgName);
-      out.push({ id: guideIdOf(e), names, shift: parseTvgShift(e.attrs['tvg-shift']) });
+      out.push({ id: e.guideId, names, shift: parseTvgShift(e.attrs['tvg-shift']) });
     }
     return out;
   }
@@ -322,7 +350,7 @@ export class M3uSource implements ContentSource {
   }
 
   liveUrl(c: LiveChannel): string {
-    return this.current(c.id, c.url);
+    return this.current('live', c.id, c.url);
   }
 
   /** The #EXTVLCOPT:http-user-agent the entry at [url] declares. */

@@ -22,6 +22,13 @@ export interface LiveChannel {
   url?: string; // M3U only: the playlist carries the URL
 }
 
+/** What a saved item goes by in its list now (see ContentSource.listed). */
+export interface ListedAs {
+  kind: 'live' | 'movie';
+  id: string;
+  epgId?: string;
+}
+
 export interface EpgEntry {
   title: string;
   description: string;
@@ -72,6 +79,11 @@ export interface ContentSource {
    * http-user-agent); usually none. Flutter's headersFor, of which AVPlay can send only this one.
    */
   userAgentFor(url: string): string | undefined;
+  /**
+   * What an item saved with this [id] and [url] goes by in the list now; undefined when it is not
+   * there. Only of M3U lists, whose ids are made from the addresses: a panel's are its own.
+   */
+  listed?(r: { kind: string; id: string; url?: string }): ListedAs | undefined;
   /** Leaves adult content out of every category and list. */
   hideAdult: boolean;
   /** Lists only what a kids profile may see (see kids.ts). */

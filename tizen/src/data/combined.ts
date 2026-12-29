@@ -5,7 +5,7 @@
 import { EpgGuide, partEpgId } from './epg';
 import { displayCategoryName } from './names';
 import { Episode, Movie, Series, SeriesDetail } from './models';
-import { Category, ContentSource, EpgEntry, LiveChannel, SourceException } from './source';
+import { Category, ContentSource, EpgEntry, ListedAs, LiveChannel, SourceException } from './source';
 
 export interface CombinedPart {
   name: string;
@@ -186,6 +186,14 @@ export class CombinedSource implements ContentSource {
   episodeUrl(e: Episode): string {
     const [source, raw] = this.unwrap(e.id);
     return source.episodeUrl({ ...e, id: raw });
+  }
+
+  listed(r: { kind: string; id: string; url?: string }): ListedAs | undefined {
+    const i = r.id.indexOf(SEP);
+    const part = i < 0 ? NaN : parseInt(r.id.slice(0, i), 10);
+    const p = isNaN(part) ? null : this.slots[part];
+    const now = p && p.source.listed && p.source.listed({ kind: r.kind, id: r.id.slice(i + 1), url: r.url });
+    return now ? { kind: now.kind, id: CombinedSource.wrap(part, now.id), epgId: partEpgId(part, now.epgId) } : undefined;
   }
 
   /** Stream URLs are the providers' own: whichever knows [url] says. */

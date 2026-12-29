@@ -191,6 +191,17 @@ void main() {
     );
   });
 
+  test("a list's entries are what they are in the Samsung TV's app: kind, id and guide id", () async {
+    // tizen/scripts/data-test.mjs reads the same table
+    final table = jsonDecode(File('test/fixtures/m3u_ids.json').readAsStringSync()) as Map<String, dynamic>;
+    final s = M3uSource(parseM3u((table['list'] as List).join('\n'), list: table['url'] as String));
+    final got = {
+      for (final c in await s.liveChannels()) c.name: [c.name, 'live', c.id, c.epgId, c.url],
+      for (final m in await s.movies()) m.name: [m.name, 'movie', m.id, null, m.url],
+    };
+    expect([for (final e in s.entries) got[e.name]], table['entries']);
+  });
+
   test("a channel's number is the list's own, tvg-chno, when it says one", () async {
     final s = M3uSource(const [
       M3uEntry(name: 'One', url: 'http://srv/1.ts', attrs: {'tvg-chno': '101'}),

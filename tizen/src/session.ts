@@ -28,7 +28,7 @@ export function startSession(playlist: Playlist, source: ContentSource, account?
     source,
     account,
     catalog: new Catalog(source),
-    library: Library.load(playlist.id, profileStore.current.id),
+    library: Library.load(playlist.id, profileStore.current.id, source),
     guide: new GuideHolder((stop, early) => source.guide(stop, early)),
     airing: new Airing((c) => source.shortEpg(c)),
   };

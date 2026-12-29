@@ -2,6 +2,7 @@
 // providers send and what the account keeps: the checks app/test has for the Flutter app's.
 //
 //   node scripts/data-test.mjs        exits 1 when a check fails (needs src/gen: node scripts/build.mjs)
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -45,11 +46,11 @@ globalThis.addEventListener = () => {};
 const app = await load(`
   export * from './src/data/m3u'; export { downloadList } from './src/data/lists'; export { stableHash } from './src/data/source';
   export { buildListing, FROM_JSON, Listing } from './src/data/listing'; export { introMarks } from './src/data/intro_marks';
-  export { Library, channelRef } from './src/data/library'; export { versionKey } from './src/data/titles';
+  export { Library, channelRef, movieRef } from './src/data/library'; export { versionKey } from './src/data/titles';
   export { LibraryMigration } from './src/data/move_history'; export { playlistStore, xtreamLink } from './src/data/playlists';
   export { normalizeServer, XtreamSource } from './src/data/xtream'; export { candidatesFor, tasteOf } from './src/data/recommender';
   export { findTrailer, movieTrailer } from './src/data/trailers'; export { trending } from './src/data/trending';
-  export { EpgGuide } from './src/data/epg'; export { SearchQuery, searchGuide } from './src/data/search';
+  export { CombinedSource } from './src/data/combined'; export { EpgGuide } from './src/data/epg'; export { SearchQuery, searchGuide } from './src/data/search';
   export { profileStore } from './src/data/profiles'; export { syncService } from './src/sync/service';
   export { startPoint } from './src/screens/details'; export { Surprise } from './src/data/surprise';
   export { castRequest } from './src/sync/cast'; export { SyncClient } from './src/sync/client';
@@ -110,15 +111,15 @@ http://h/3.ts|User-Agent=Player%F1
 http://h/4.ts|User-Agent=My%20Player`;
   const entries = await attempt(() => app.parseM3u(list, 'http://host/tv/list.m3u'));
   check('a bad %-escape in a line does not lose the list', Array.isArray(entries), true);
-  const source = new app.M3uSource(Array.isArray(entries) ? entries : []);
+  const source = new app.M3uSource(Array.isArray(entries) ? entries : [], [], 'http://host/tv/list.m3u');
   const live = await source.liveChannels();
   check('what is a channel and what a film, and what is hidden', [live.map((c) => c.name), (await source.movies()).map((m) => m.name)], [['Relative', 'Panel', 'Percent', 'Latin', 'Escaped'], ['Film']]);
   check('a group with a name of JavaScript objects', (await source.liveChannels('constructor')).map((c) => c.name), ['Panel']);
   check('the user agents, as they came where they are no escape', ['http://h/2.ts', 'http://h/3.ts', 'http://h/4.ts'].map((u) => source.userAgentFor(u)), ['Player 100%', 'Player%F1', 'My Player']);
   const relative = live[0] || {};
   check('an address relative to the list plays', source.liveUrl(relative), 'http://host/tv/live/news.m3u8');
-  check('its id is the one it always had, and one saved before plays too', [relative.id, source.liveUrl({ id: app.stableHash('live/news.m3u8'), url: 'live/news.m3u8' })], [app.stableHash('live/news.m3u8'), 'http://host/tv/live/news.m3u8']);
-  check('a panel stream keeps its number as id', [live[1] && live[1].id, app.m3uId('http://h/x.m3u8?token=1')], ['5', app.stableHash('http://h/x.m3u8?token=1')]);
+  check('its id is of the whole address, as in the Flutter app, and one saved before plays too', [relative.id, source.liveUrl({ id: app.stableHash('live/news.m3u8'), url: 'live/news.m3u8' })], [app.stableHash('http://host/tv/live/news.m3u8'), 'http://host/tv/live/news.m3u8']);
+  check('a panel stream keeps its number as id, and another its address without the token', [live[1] && live[1].id, app.m3uId('http://h/x.m3u8?token=1')], ['5', app.stableHash('http://h/x.m3u8')]);
   // A big list is read by the worker instead
   let answer = null;
   globalThis.postMessage = (m) => (answer = m);
@@ -126,6 +127,144 @@ http://h/4.ts|User-Agent=My%20Player`;
   self.onmessage({ data: { id: 1, op: 'm3u', text: list, list: 'http://host/tv/list.m3u' } });
   check('the worker reads the same', same(answer.entries, entries), true);
   check('no days of archive where nothing aired can be asked for', [relative.archiveDays, source.catchupUrl()], [0, null]);
+});
+
+await section(async () => {
+  // app/test/m3u_test.dart reads the same table
+  const table = JSON.parse(fs.readFileSync(path.join(ROOT, '..', 'app', 'test', 'fixtures', 'm3u_ids.json'), 'utf8'));
+  const entries = app.parseM3u(table.list.join('\n'), table.url);
+  const source = new app.M3uSource(entries, [], table.url);
+  const got = {};
+  for (const c of await source.liveChannels()) got[c.name] = [c.name, 'live', c.id, c.epgId, c.url];
+  for (const m of await source.movies()) got[m.name] = [m.name, 'movie', m.id, null, m.url];
+  check('as many entries as in the Flutter app', entries.length, table.entries.length);
+  entries.forEach((e, i) => check(`the same as in the Flutter app: ${e.name}`, got[e.name], table.entries[i]));
+});
+
+await section(async () => {
+  // Saved by a version that hashed each address whole, gave two servers' streams one id and took
+  // /movie/hbo/… for a movie; and the list as it comes now
+  const source = new app.M3uSource(
+    app.parseM3u(
+      `#EXTM3U
+#EXTINF:-1,Signed
+http://cdn/x.m3u8?token=new
+#EXTINF:-1,A
+http://a/u/p/5.ts
+#EXTINF:-1,B
+http://b/u/p/5.ts
+#EXTINF:-1,HBO
+http://cdn/movie/hbo/index.m3u8
+#EXTINF:-1,Film
+http://a/movie/u/p/5.mkv
+#EXTINF:-1,Signed film
+http://cdn/film.mp4?token=new
+#EXTINF:-1,Relative
+live/news.m3u8`,
+      'http://host/tv/list.m3u',
+    ),
+    [],
+    'http://host/tv/list.m3u',
+  );
+  const [signed, a, b, hbo, relative] = (await source.liveChannels()).map(app.channelRef);
+  const [film, signedFilm] = (await source.movies()).map(app.movieRef);
+  const old = (kind, title, url, id = app.stableHash(url)) => ({ kind, id, title, url });
+  const saved = {
+    signed: old('live', 'Signed', 'http://cdn/x.m3u8?token=old'),
+    b: old('live', 'B', 'http://b/u/p/5.ts', '5'),
+    hbo: old('movie', 'HBO', 'http://cdn/movie/hbo/index.m3u8'),
+    film: old('movie', 'Film', 'http://a/movie/u/old-password/5.mkv', '5'),
+    relative: old('live', 'Relative', 'live/news.m3u8'),
+    gone: old('live', 'Gone', 'http://cdn/gone.m3u8'),
+  };
+  const key = (r) => `${r.kind}:${r.id}`;
+  const oldFilm = old('movie', 'Signed film', 'http://cdn/film.mp4?token=old');
+  const minutes = (n) => n * 60000;
+  const at = Date.now() - minutes(60);
+  const stored = {
+    favorites: Object.values(saved),
+    favAt: Object.fromEntries(Object.values(saved).map((r, i) => [key(r), at - i])),
+    history: [{ ref: oldFilm, pos: minutes(20), dur: minutes(90), at }, { ref: saved.hbo, pos: 0, dur: 0, at: at - 1 }],
+  };
+  const open = (name, list) => {
+    const lib = app.Library.load(name, 'main', list);
+    lib.merge(stored);
+    return lib;
+  };
+  const lib = open('old-ids', source);
+  check('what was saved by the old ids has its heart', [signed, a, b, hbo, film, signedFilm, relative].map((r) => lib.isFavorite(r)), [true, false, true, true, true, false, true]);
+  check('and is where it belongs, with the id it has now', [lib.favorites('live').map(key), lib.favorites('movie').map(key)], [[signed, b, hbo, relative, saved.gone].map(key), [key(film)]]);
+  check('progress is found again', [lib.entry(signedFilm).pos, lib.continueWatching.map((h) => key(h.ref)), lib.recent('live').map(key)], [minutes(20), [key(signedFilm)], [key(hbo)]]);
+  check('it plays at the address of now', [source.liveUrl({ ...saved.signed }), source.movieUrl({ ...saved.film }), source.liveUrl({ ...saved.b }), source.liveUrl({ ...saved.gone })], ['http://cdn/x.m3u8?token=new', 'http://a/movie/u/p/5.mkv', 'http://b/u/p/5.ts', 'http://cdn/gone.m3u8']);
+  // An older TV, which knows nothing of this, on the same account
+  const before = open('old-tv');
+  check('nothing stored changes by it being read', JSON.stringify(lib.toJson()), JSON.stringify(before.toJson()));
+  const talk = () => {
+    before.merge(JSON.parse(JSON.stringify(lib.toJson())));
+    lib.merge(JSON.parse(JSON.stringify(before.toJson())));
+    return JSON.stringify(lib.toJson()) === JSON.stringify(before.toJson());
+  };
+  lib.toggleFavorite(signed);
+  check('taken off here, it is off there too, and the two agree', [lib.isFavorite(signed), talk(), before.isFavorite(saved.signed), lib.isFavorite(signed)], [false, true, false, false]);
+  lib.toggleFavorite(a);
+  check('a channel added whose id another was saved with takes no heart from it', [talk(), lib.isFavorite(a), lib.isFavorite(b), before.favorites('live').map((r) => r.title).slice(0, 1)], [true, true, true, ['A']]);
+  lib.record(signedFilm, minutes(30), minutes(90));
+  check('watched on here, it is once in the history, where it was left', [talk(), lib.entry(signedFilm).pos, lib.continueWatching.length], [true, minutes(30), 1]);
+  before.record(oldFilm, minutes(40), minutes(90));
+  check('and on there, from there', [talk(), lib.entry(signedFilm).pos, lib.continueWatching.length], [true, minutes(40), 1]);
+  lib.forget(lib.continueWatching[0].ref);
+  check('off Continue watching on both', [talk(), lib.continueWatching.length, before.continueWatching.length], [true, 0, 0]);
+  // Two films of one id: the progress of the first is not lost to the second
+  const films = new app.M3uSource(app.parseM3u('#EXTM3U\n#EXTINF:-1,A\nhttp://a/movie/u/p/7.mkv\n#EXTINF:-1,B\nhttp://b/movie/u/p/7.mkv'));
+  const [fa, fb] = (await films.movies()).map(app.movieRef);
+  const two = app.Library.load('two-films', 'main', films);
+  two.merge({ history: [{ ref: { ...fb, id: '7' }, pos: minutes(20), dur: minutes(90), at }] });
+  two.record(fa, minutes(5), minutes(90));
+  check('two films of one id keep their own progress', [two.entry(fa).pos, two.entry(fb).pos, two.history.length], [minutes(5), minutes(20), 2]);
+  // In a combined list, by its part
+  const all = new app.CombinedSource([null, { name: 'List', source }]);
+  const joined = app.Library.load('joined', 'main', all);
+  joined.merge({ favorites: [{ ...saved.signed, id: `1~${saved.signed.id}` }, { ...saved.b, id: '0~5' }], favAt: {} });
+  const live = (await all.liveChannels()).map(app.channelRef);
+  check('in a combined list too', live.map((r) => joined.isFavorite(r)), [true, false, false, false, false]);
+});
+
+await section(async () => {
+  // The guide of a channel and its twin an hour later, by its id and by its name
+  const source = new app.M3uSource(
+    app.parseM3u(
+      `#EXTM3U
+#EXTINF:-1 tvg-id="itv1.uk",ITV1
+http://uk/1.m3u8
+#EXTINF:-1 tvg-id="itv1.uk" tvg-shift="1",ITV1 +1
+http://uk/2.m3u8
+#EXTINF:-1 tvg-id="wrong",Dave
+http://uk/3.m3u8
+#EXTINF:-1 tvg-id="wrong" tvg-shift="-1",Dave early
+http://uk/4.m3u8
+#EXTINF:-1 tvg-id="101",Number
+http://uk/5.m3u8
+#EXTINF:-1 tvg-id="101" tvg-shift="2",Number +2
+http://uk/6.m3u8`,
+    ),
+  );
+  const hour = 3600000;
+  const guide = new app.EpgGuide({ 'itv1.uk': [[0, hour, 'News', '']], dave: [[0, hour, 'Comedy', '']], 101: [[0, hour, 'Film', '']] }, { 'itv1.uk': 'http://logo' }, [['itv1.uk', 'itv1'], ['dave', 'dave'], ['101', 'number']]);
+  const starts = (g, live) => live.map((c) => g.forChannel(c.epgId).map((e) => e.start.getTime() / hour)[0]);
+  const live = await source.liveChannels();
+  const matched = await guide.matched(source.guideChannels());
+  check("a channel's tvg-shift moves its times, not its twin's", starts(matched, live), [0, 1, 0, -1, 0, 2]);
+  check('and both have the logo', live.slice(0, 2).map((c) => matched.iconOf(c.epgId)), ['http://logo', 'http://logo']);
+  check('without the names of the guide too', starts(await new app.EpgGuide({ 'itv1.uk': [[0, hour, 'News', '']] }, {}).matched(source.guideChannels()), live.slice(0, 2)), [0, 1]);
+  source.guide = async () => matched;
+  const all = new app.CombinedSource([{ name: 'UK', source }, { name: 'Other', source }]);
+  const guides = await all.guide();
+  check('nor in a combined list', starts(guides, await all.liveChannels()), [0, 1, 0, -1, 0, 2, 0, 1, 0, -1, 0, 2]);
+  const twin = app.channelRef(live[1]);
+  check('the shift is not saved', twin.epg, 'itv1.uk');
+  const lib = app.Library.load('shift', 'main', source);
+  lib.toggleFavorite(twin);
+  check('and a favorite has its own times all the same', [lib.toJson().favorites[0].epg, starts(matched, lib.favorites('live').map((r) => ({ epgId: r.epg })))], ['itv1.uk', [1]]);
 });
 
 await section(async () => {

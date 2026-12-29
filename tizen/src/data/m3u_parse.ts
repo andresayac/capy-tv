@@ -1,5 +1,6 @@
 // Reading an M3U playlist (app/lib/data/m3u.dart parseM3u, m3uGuideUrl). Nothing else in here, so
 // the parsing worker (src/workers/catalog.ts) can run it on a playlist of tens of MB.
+import { parseTvgShift, shiftedEpgId } from './epg_ids';
 import { isAdultCategory, isAdultTitle, ungrouped } from './models';
 import { stableHash } from './values';
 
@@ -10,8 +11,12 @@ export interface M3uEntry {
   userAgent?: string; // #EXTVLCOPT:http-user-agent=…
   /** What it is, worked out as it is read, off the page's thread when the list is big (see identified). */
   id: string;
+  /** The id it would have, where an entry before it took it (see parseM3u): what it was saved by once. */
+  shared?: string;
   movie: boolean;
   adult: boolean;
+  /** The guide id it goes by (see guideIdOf and ownGuideIds). */
+  guideId: string;
 }
 
 /** The path of [url], without parsing it whole: lists have tens of thousands of entries. */
@@ -33,22 +38,50 @@ function pathOf(url: string): string {
  */
 function isMovie(url: string): boolean {
   const path = pathOf(url).toLowerCase();
-  return path.indexOf('/movie/') >= 0 || path.indexOf('/series/') >= 0 || /\.(mp4|mkv|avi|mov)$/.test(path);
+  return panelVod.test(path) || /\.(mp4|mkv|avi|mov)$/.test(path);
 }
+
+/**
+ * A panel's movie or episode: /movie/user/password/id. Not any address with /movie/ in it: a
+ * channel's /movie/hbo/index.m3u8 is live.
+ */
+const panelVod = /\/(movie|series)\/[^/]+\/[^/]+\/\d+(\.\w+)?$/;
 
 /** Xtream panels' stream URLs: /[live|movie|series/]user/password/id[.ext]. */
 const xtreamPath = /^\/(?:(?:live|movie|series)\/)?[^/]+\/[^/]+\/(\d+)(?:\.\w+)?$/;
 
-/** An id that stays when the provider reorders the list: the panel's stream id, else the URL hashed. */
+/**
+ * An id that stays when the provider reorders the list, the same one the Flutter app gives
+ * (app/test/fixtures/m3u_ids.json holds both to it): the panel's stream id, which also stays when
+ * the password changes, else the URL hashed without what changes on every download. A list's own
+ * ids are parseM3u's, which also tells apart two addresses that would share one.
+ */
 export function m3uId(url: string): string {
   let path = '';
   try {
-    path = new URL(url).pathname;
+    // Read as http whatever it is: Chromium of those years takes no rtmp://host/path apart
+    path = new URL(url.replace(hasScheme, 'http:')).pathname;
   } catch {
     // Not a URL: hashed whole
   }
   const m = xtreamPath.exec(path);
-  return m ? m[1] : stableHash(url);
+  return m ? m[1] : m3uHash(url);
+}
+
+/** [url] hashed without the parameters that change on every download. */
+export const m3uHash = (url: string) => stableHash(steady(url));
+
+/** What expires or is signed anew each time a list is downloaded: "?token=…&expires=…". */
+const volatile = ['token', 'expires', 'expire', 'exp', 'st', 'e', 'sig', 'signature', 'hash', 'md5', 'hdnts'];
+
+function steady(url: string): string {
+  const q = url.indexOf('?');
+  if (q < 0) return url;
+  const hash = url.indexOf('#', q);
+  const all = url.slice(q + 1, hash < 0 ? url.length : hash).split('&');
+  const kept = all.filter((p) => volatile.indexOf(p.split('=')[0].toLowerCase()) < 0);
+  if (kept.length === all.length) return url;
+  return url.slice(0, q) + (kept.length ? `?${kept.join('&')}` : '') + (hash < 0 ? '' : url.slice(hash));
 }
 
 /** An entry's group: its category's name, and id. */
@@ -64,28 +97,58 @@ export function perGroup(says: (group: string) => boolean): (group: string) => b
   };
 }
 
-/**
- * [e] with what it is. By [address], its address as the list writes it: one relative to the list
- * keeps the id it had before those were made whole.
- */
-export function identified(e: Omit<M3uEntry, 'id' | 'movie' | 'adult'>, address = e.url, adultGroup = isAdultCategory): M3uEntry {
+/** [e] with what it is, by itself: what the rest of its list changes is parseM3u's. */
+export function identified(e: Pick<M3uEntry, 'name' | 'url' | 'attrs' | 'userAgent'>, adultGroup = isAdultCategory): M3uEntry {
   return {
     ...e,
-    id: m3uId(address),
-    movie: isMovie(address),
+    id: m3uId(e.url),
+    movie: isMovie(e.url),
+    guideId: guideIdOf(e),
     // An M3U says nothing about age: its group, its names and an adult="1" are all there is
     adult: adultGroup(groupOf(e)) || isAdultTitle(e.name) || isAdultTitle(e.attrs['tvg-name'] || '') || e.attrs.adult === '1',
   };
 }
 
 /**
+ * The guide id [e] goes by: its tvg-id; with none, its name, by which the guide's own names for its
+ * channels are matched (see EpgGuide.matched).
+ */
+const guideIdOf = (e: Pick<M3uEntry, 'name' | 'attrs'>) => e.attrs['tvg-id'] || e.attrs['tvg-name'] || e.name;
+
+/**
+ * Where [entries] share a guide id but not their tvg-shift ("ITV1" and "ITV1 +1"), those with one
+ * get an id of their own (see shiftedEpgId): the guide is kept by id, and one's times would be the
+ * other's too.
+ */
+function ownGuideIds(entries: M3uEntry[]): void {
+  const shifts = entries.map((e) => parseTvgShift(e.attrs['tvg-shift']));
+  if (!shifts.some((s) => s !== 0)) return;
+  const same = (id: string) => id.trim().toLowerCase(); // as the guide compares them
+  const first = new Map<string, number>();
+  const differ = new Set<string>();
+  entries.forEach((e, i) => {
+    const k = same(e.guideId);
+    const shift = first.get(k);
+    if (shift === undefined) first.set(k, shifts[i]);
+    else if (shift !== shifts[i]) differ.add(k);
+  });
+  entries.forEach((e, i) => {
+    if (shifts[i] && differ.has(same(e.guideId))) e.guideId = shiftedEpgId(e.guideId, shifts[i]);
+  });
+}
+
+/**
  * Parses an extended M3U/M3U8 playlist. Tolerates blank lines, a BOM and \r\n line endings. Read a
  * line at a time, so a big one is not in memory as lines too. [list] is where it came from: an
  * entry's address with no scheme ("live/1.ts") is relative to it. [each] hears how many entries
- * there are, and how far it has read, every so many of them.
+ * there are, and how far it has read, every so many of them. Of two addresses with the same id (two
+ * servers' /hls/news/1), the first keeps it, so what was saved by it stays, and the next go by their
+ * address, hashed.
  */
 export function parseM3u(text: string, list?: string, each?: (entries: number, share: number) => void): M3uEntry[] {
   const out: M3uEntry[] = [];
+  const ids = new Map<string, string>(); // each address's
+  const taken = new Set<string>();
   const adultGroup = perGroup(isAdultCategory);
   let name: string | undefined;
   let group: string | undefined; // #EXTGRP, before #EXTINF or after it, kept apart until the address
@@ -154,7 +217,15 @@ export function parseM3u(text: string, list?: string, each?: (entries: number, s
       if (group && !attrs['group-title']) attrs['group-title'] = group;
       if (headerShift && !attrs['tvg-shift']) attrs['tvg-shift'] = headerShift;
       const whole = addressOf(url, list);
-      if (whole) out.push(identified({ name: name || attrs['tvg-name'] || url, url: whole, attrs, userAgent: ua }, url, adultGroup));
+      if (whole) {
+        const e = identified({ name: name || attrs['tvg-name'] || url, url: whole, attrs, userAgent: ua }, adultGroup);
+        const alone = e.id;
+        e.id = ids.get(whole) || (taken.has(alone) ? m3uHash(whole) : alone);
+        if (e.id !== alone) e.shared = alone;
+        ids.set(whole, e.id);
+        taken.add(e.id);
+        out.push(e);
+      }
       name = undefined;
       group = undefined;
       ua = undefined;
@@ -166,6 +237,7 @@ export function parseM3u(text: string, list?: string, each?: (entries: number, s
       }
     }
   }
+  ownGuideIds(out);
   return out;
 }
 
@@ -191,7 +263,7 @@ const streamAddress = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
  * for anything else. A list's line with file:// or the like would have the player open what is on
  * the TV, not a channel.
  */
-function addressOf(url: string, list?: string): string | null {
+export function addressOf(url: string, list?: string): string | null {
   if (hasScheme.test(url)) return isStreamAddress(url) ? url : null;
   try {
     const whole = new URL(url, list).href;
