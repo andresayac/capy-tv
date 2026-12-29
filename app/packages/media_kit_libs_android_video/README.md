@@ -18,7 +18,8 @@ mbedTLS is set to take its random numbers from `/dev/urandom`: its own choice in
 few to give, and a film that takes many HTTPS requests to open never did.
 
 To update them, set the versions in `build_libmpv.sh` and run it in Linux or WSL
-(`WORK=/var/tmp/capy-build bash build_libmpv.sh`), then build the app and play a few things
+(`WORK=/var/tmp/capy-build bash build_libmpv.sh`; the sources are downloaded again when the
+versions change), then build the app and play a few things
 before shipping it: a live channel, an HLS one, an MKV with subtitles.
 
 ## License

@@ -56,7 +56,16 @@ sed -i 's/sudo chmod +x \$BUILDSCRIPT/chmod +x $BUILDSCRIPT/' build.sh
 # libxml2 2.14's autogen.sh runs configure itself, not cross: only its files are wanted
 sed -i 's#^\[ -f configure \] || ./autogen.sh#[ -f configure ] || NOCONFIGURE=1 ./autogen.sh#' scripts/libxml2.sh
 
-[ -d deps/mpv ] || ./download.sh
+# The sources are kept for the next run, but only of these versions: changed above, the old ones and
+# what was built from them would go into the jars without a word. The list is written once all of
+# them are there
+sources=$WORK/sources.txt
+wanted=$(printf '%s\n' "${VERSIONS[@]}")
+if [ "$(cat "$sources" 2>/dev/null || true)" != "$wanted" ]; then
+  rm -rf deps prefix "$sources"
+  ./download.sh
+  printf '%s\n' "$wanted" >"$sources"
+fi
 
 # mbedTLS 3.6.7 takes its random numbers from /dev/random where it knows no getrandom(), as on
 # Android. Before Linux 5.6 (Android 10 and older, about) that blocks when the kernel has few to
@@ -76,12 +85,20 @@ fi
 cp flavors/default.sh scripts/ffmpeg.sh
 
 . ./include/depinfo.sh
+# The two that talk to the network are the versions they should be: FFmpeg says its own in what it
+# is built into, mbedTLS only in its sources
+grep -q "MBEDTLS_VERSION_STRING  *\"$v_mbedtls\"" deps/mbedtls/include/mbedtls/build_info.h ||
+  { echo "deps/mbedtls is not $v_mbedtls" >&2; exit 1; }
 STRIP=./sdk/android-sdk-linux/ndk/$v_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
 abi_of() { case "$1" in arm64) echo arm64-v8a ;; armv7l) echo armeabi-v7a ;; *) echo "$1" ;; esac; }
 
 for arch in "${ARCHS[@]}"; do
   ./build.sh --arch "$arch"
   "$STRIP" --strip-all "prefix/$(abi_of "$arch")/usr/local/lib/libmpv.so"
+  if ! grep -qaF "FFmpeg version n$v_ffmpeg" "prefix/$(abi_of "$arch")/usr/local/lib/libmpv.so"; then
+    echo "libmpv.so for $arch does not have FFmpeg $v_ffmpeg" >&2
+    exit 1
+  fi
   if grep -qa '/dev/random' "prefix/$(abi_of "$arch")/usr/local/lib/libmpv.so"; then
     echo "libmpv.so for $arch still reads /dev/random" >&2
     exit 1

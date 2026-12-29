@@ -68,8 +68,8 @@ keyPassword=...
 ```
 
 Each build gets a higher number than the last: the count of commits, or one more than the last
-build in `release/app/`. That folder gets the same APKs with an `app.json`, which is what a sync
-server serves for its devices to update themselves (see
+build in `release/app/` or the release in `pubspec.yaml`. That folder gets the same APKs with an
+`app.json`, which is what a sync server serves for its devices to update themselves (see
 [server/README.md](../server/README.md#app-updates)).
 
 Video on Android uses the device's hardware decoder, drawing straight to the screen
@@ -164,15 +164,19 @@ git tag v1.2.3 && git push origin v1.2.3
 The release has:
 - the Android APKs (64 and 32 bits);
 - the Windows installer;
-- the Linux build, `CapyTV-linux-x64.tar.gz`, which needs the system's libmpv (`libmpv2` on Debian
+- the Linux builds, `CapyTV-linux-x64.tar.gz` and `CapyTV-linux-arm64.tar.gz`, which need glibc
+  2.38 or later (that of the runners they are built on) and the system's libmpv (`libmpv2` on Debian
   and Ubuntu);
+- the macOS app, `CapyTV-macos.zip` (experimental, not signed by Apple);
+- the Samsung TV package, `CapyTV.wgt`;
 - `SHA256SUMS.txt`;
 - `app.json`.
 
 The APKs, the installer and `app.json` are what a sync server's `app` folder takes for its devices
 to update themselves. The sync server's image goes to `ghcr.io/<owner>/capy-tv-sync`, for amd64 and
-arm64. Run by hand (Actions → Release → Run workflow), the workflow builds everything and keeps it
-as artifacts, publishing nothing.
+arm64; it becomes `:latest` once the release is published. Run by hand (Actions → Release → Run
+workflow), from a branch or a tag, the workflow builds everything and keeps it as artifacts,
+publishing nothing.
 
 The build number comes from the version (1.2.3 is 10203), and Android only installs a higher one,
 so versions only go up, with minor and patch below 100. The repository's secrets (Settings →
@@ -183,8 +187,14 @@ Secrets and variables → Actions):
 | `ANDROID_KEYSTORE` | The release keystore, in base64 (`base64 -w0 release.jks`) |
 | `ANDROID_KEY_ALIAS` | Its key alias |
 | `ANDROID_KEY_PASSWORD` | Its password (PKCS12: the store and the key share it) |
+| `TIZEN_AUTHOR_CERT` | The Samsung TV package's author certificate, in base64 (`base64 -w0 author.p12`) |
+| `TIZEN_AUTHOR_PASSWORD` | Its password |
 | `TMDB_API_KEY` | Optional: trending titles, posters and trailers |
 
-A release without the keystore stops: APKs signed with another key could never update the ones
-already installed. No sync server and no language model go into these builds: whoever uses them
+The author certificate is made once with the Tizen tools:
+`tizen certificate -a "<your name>" -p <password> -f author -- .` leaves `author.p12` in the folder.
+
+A release without the keystore or without the author certificate stops: APKs or a TV package signed
+with another key could never update the ones already installed, so keep both, with their passwords,
+somewhere safe. No sync server and no language model go into these builds: whoever uses them
 sets up their own.

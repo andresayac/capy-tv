@@ -11,7 +11,8 @@
 # All of them carry the same version, so any of them installs over another. A device updating
 # itself takes its own processor's (see server/README.md); the universal one is for the others. The build number is
 # the count of commits, or one more than the last build when that is not lower (BUILD_NUMBER
-# overrides it), so each build is newer than the one before, from any worktree.
+# overrides it), so each build is newer than the one before, from any worktree, and than the release
+# in pubspec.yaml, from a new clone.
 # ../release/app/ gets the same APKs and an app.json: what goes on the sync server for the devices to
 # update themselves (see server/README.md, "App updates"). It is replaced only when all went well.
 # Signed with android/key.properties (see README). Without it the script stops, as devices would
@@ -25,11 +26,14 @@ if [ ! -f android/key.properties ] && [ -z "${ALLOW_DEBUG_KEY:-}" ]; then
 fi
 
 # Devices only take a higher number. The last one is kept next to git's own files, which every
-# worktree shares, and what is published counts too
+# worktree shares, and what is published counts too. A new clone has neither: the release that
+# pubspec.yaml says (its number after the +) is then the last one known
 counter="$(git rev-parse --git-common-dir)/capy-last-build"
 published=$(sed -n 's/.*"build": *\([0-9]*\).*/\1/p' ../release/app/app.json 2>/dev/null || true)
 last=$(cat "$counter" 2>/dev/null || echo 0)
 last=$(( last > ${published:-0} ? last : ${published:-0} ))
+released=$(sed -n 's/^version:[^+]*+\([0-9][0-9]*\).*/\1/p' pubspec.yaml)
+last=$(( last > ${released:-0} ? last : ${released:-0} ))
 commits=$(git rev-list --count HEAD)
 build=${BUILD_NUMBER:-$(( commits > last ? commits : last + 1 ))}
 version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
