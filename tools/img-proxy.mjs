@@ -17,17 +17,27 @@
 // origin and nothing on the page is plain http under https:
 //
 //   devtunnel port create -p 8093 && devtunnel host -p 8093    (public: `devtunnel access create`)
+//   ALLOW_ORIGIN=https://<tunnel> node tools/img-proxy.mjs
 //   https://<tunnel>/?imgproxy=/i
 //
 // It is a development aid, not part of the app: it holds a little in memory and forgets it, and it
-// will fetch any address it is given, so do not expose it beyond this machine.
+// will fetch any address it is given, this machine's and its network's too, so do not expose it
+// beyond this machine. Of the pages open in the browser, only its own, those of localhost and those
+// of ALLOW_ORIGIN (comma-separated) may read through it.
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PORT ?? 8093);
 const HOST = process.env.HOST ?? '127.0.0.1';
+
+/** Other origins whose pages may read through it, such as a tunnel's: https://abc.devtunnels.ms */
+const ALLOWED = (process.env.ALLOW_ORIGIN ?? '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, '').toLowerCase())
+  .filter(Boolean);
 
 /** The built app to serve at /, or none when it is not there. */
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'app', 'build', 'web');
@@ -66,11 +76,42 @@ const BROWSER_UA =
 const cache = new Map();
 
 const CORS = {
-  'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Max-Age': '86400',
 };
+
+/** For what other addresses send: opened as a page, it is not one of this origin, whose pages may read. */
+const NO_PAGE = { 'Content-Security-Policy': 'sandbox' };
+
+/**
+ * Whether [host] (a Host header) is this proxy: an IP address, localhost, HOST or one of
+ * ALLOW_ORIGIN. Any other name could be a site's own, pointed here so that its pages pass as this
+ * proxy's.
+ */
+function knownHost(host) {
+  let name;
+  try {
+    name = new URL(`http://${host}`).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    name === 'localhost' ||
+    name === HOST.toLowerCase() ||
+    net.isIP(name.replace(/^\[|\]$/g, '')) !== 0 ||
+    ALLOWED.some((o) => o.replace(/^https?:\/\//, '') === host.toLowerCase())
+  );
+}
+
+/** Whether the page of [origin] may read what comes from here: the proxy's own, or one of this machine. */
+function knownOrigin(origin, host) {
+  return (
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+    ALLOWED.includes(origin.toLowerCase()) ||
+    (knownHost(host) && origin.toLowerCase() === `http://${host.toLowerCase()}`)
+  );
+}
 
 function send(res, status, body, headers = {}, headOnly = false) {
   res.writeHead(status, { ...CORS, ...headers });
@@ -105,15 +146,15 @@ async function fetchImage(url) {
       },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    // Pictures only: some hosts name no type, or the one for any file
+    const type = res.headers.get('content-type') ?? 'image/jpeg';
+    if (!/^(image\/|(application|binary)\/octet-stream)/i.test(type)) throw new Error(`not a picture: ${type}`);
     const length = Number(res.headers.get('content-length') ?? 0);
     if (length > MAX_BYTES) throw new Error(`too big: ${length}`);
     const body = Buffer.from(await res.arrayBuffer());
     if (body.length === 0) throw new Error('empty');
     if (body.length > MAX_BYTES) throw new Error(`too big: ${body.length}`);
-    const entry = {
-      body,
-      type: res.headers.get('content-type') ?? 'image/jpeg',
-    };
+    const entry = { body, type };
     put(url, entry);
     return entry;
   } finally {
@@ -159,6 +200,7 @@ async function proxyVideo(req, res, target) {
 
   const out = {
     ...CORS,
+    ...NO_PAGE,
     'Content-Type': upstream.headers.get('content-type') ?? 'application/octet-stream',
     // A player reads these to know how to cut the file up
     'Accept-Ranges': upstream.headers.get('accept-ranges') ?? 'bytes',
@@ -195,7 +237,12 @@ async function proxyVideo(req, res, target) {
 
 /** Serves the built app: a file under WEB, or its index.html for any path (Flutter routes itself). */
 function serveApp(req, res, pathname, head) {
-  let file = path.join(WEB, decodeURIComponent(pathname));
+  let file;
+  try {
+    file = path.join(WEB, decodeURIComponent(pathname));
+  } catch {
+    return send(res, 400, 'Bad address', { 'Content-Type': 'text/plain' }, head); // "/%"
+  }
   // Nothing may climb out of the build directory
   if (!file.startsWith(WEB)) return send(res, 403, 'Forbidden', { 'Content-Type': 'text/plain' }, head);
 
@@ -243,8 +290,23 @@ function serveApp(req, res, pathname, head) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
   const head = req.method === 'HEAD';
+  let url;
+  try {
+    url = new URL(req.url, 'http://x');
+  } catch {
+    return send(res, 400, 'Bad address', { 'Content-Type': 'text/plain' }, head); // "//"
+  }
+  // A page says where it is from (Origin) when it wants to read an answer from another address. A
+  // picture it only shows comes without, and it cannot read it
+  const { origin, host = '' } = req.headers;
+  const allowed = !origin || knownOrigin(origin, host);
+  res.setHeader('Vary', 'Origin');
+  if (origin && allowed) res.setHeader('Access-Control-Allow-Origin', origin);
+  if ((url.pathname === '/i' || url.pathname === '/v') && !(allowed && knownHost(host))) {
+    console.log(`REFUSED ${url.pathname}  from ${origin ?? host} (ALLOW_ORIGIN lets it)`);
+    return send(res, 403, 'Not for this page: see ALLOW_ORIGIN', { 'Content-Type': 'text/plain' }, head);
+  }
   if (req.method === 'OPTIONS') return send(res, 204, '', {}, true);
 
   // /v?u= : a media file streamed through (see proxyVideo)
@@ -275,6 +337,7 @@ const server = http.createServer(async (req, res) => {
       200,
       body,
       {
+        ...NO_PAGE,
         'Content-Type': type,
         'Content-Length': String(body.length),
         'Cache-Control': 'public, max-age=86400',

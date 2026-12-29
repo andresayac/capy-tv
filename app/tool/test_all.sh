@@ -15,6 +15,7 @@ if command -v node >/dev/null && [ -d ../tizen/node_modules ]; then
   (cd ../tizen && node scripts/build.mjs && node node_modules/typescript/bin/tsc --noEmit -p . &&
     node scripts/airing-test.mjs && node scripts/focus-test.mjs && node scripts/player-test.mjs)
 fi
+if command -v node >/dev/null; then node ../tools/img-proxy-test.mjs; fi
 
 device="${1:-windows}"
 # The TMDB key, like the provider account, comes from ../.env
