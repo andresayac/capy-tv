@@ -93,29 +93,41 @@ BonsoirCastDiscovery _discovery(
   _Network network, {
   bool keepAlive = false,
   Future<List<InternetAddress>> Function(String host)? lookup,
-}) => BonsoirCastDiscovery(
-  browser: network.newBrowser,
-  keepAlive: keepAlive,
-  lookup: lookup ?? (host) async => throw SocketException('no lookups here: $host'),
-  resolveAfter: const Duration(milliseconds: 20),
-  resolveTimeout: const Duration(milliseconds: 150),
-);
+}) {
+  _asked = network.asked;
+  return BonsoirCastDiscovery(
+    browser: network.newBrowser,
+    keepAlive: keepAlive,
+    lookup: lookup ?? (host) async => throw SocketException('no lookups here: $host'),
+    resolveAfter: const Duration(milliseconds: 20),
+    resolveTimeout: const Duration(milliseconds: 150),
+  );
+}
+
+/// How long to wait for what takes several timers in a row: they come late under the whole suite.
+const _patience = Duration(seconds: 20);
+
+/// What the test's network was asked to resolve, to tell a search that hangs from a slow machine.
+var _asked = const <String>[];
+
+Never _tooLate() => fail('still not so after ${_patience.inSeconds} s; resolves asked for: $_asked');
 
 /// The first list from [discovery] that passes [test].
 Future<List<ChromecastDevice>> _until(CastDiscovery discovery, bool Function(List<ChromecastDevice> rows) test) =>
-    discovery.devices.firstWhere(test).timeout(const Duration(seconds: 5));
+    discovery.devices.firstWhere(test).timeout(_patience, onTimeout: _tooLate);
 
 /// Waits until [test] holds.
 Future<void> _eventually(bool Function() test) async {
   final clock = Stopwatch()..start();
   while (!test()) {
-    if (clock.elapsed > const Duration(seconds: 5)) fail('still not so after 5 s');
+    if (clock.elapsed > _patience) _tooLate();
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // for the tests through bonsoir's platform channels
+  setUp(() => _asked = const []);
 
   test('a found Chromecast shows at once by its service name, then as it calls itself once resolved', () async {
     final network = _Network(
@@ -287,7 +299,7 @@ void main() {
     final discovery = _discovery(network);
     await discovery.start();
 
-    await sixth.future.timeout(const Duration(seconds: 5));
+    await sixth.future.timeout(_patience, onTimeout: _tooLate);
     await Future<void>.delayed(const Duration(milliseconds: 500)); // past the last timeout, and then some
     expect(network.asked, hasLength(6));
     expect(network.browsers, hasLength(2));
@@ -296,7 +308,7 @@ void main() {
     // The next start browses anew, and may start afresh once more
     await discovery.stop();
     await discovery.start();
-    await twelfth.future.timeout(const Duration(seconds: 5));
+    await twelfth.future.timeout(_patience, onTimeout: _tooLate);
     await Future<void>.delayed(const Duration(milliseconds: 500));
     expect(network.asked, hasLength(12));
     expect(network.browsers, hasLength(4));
