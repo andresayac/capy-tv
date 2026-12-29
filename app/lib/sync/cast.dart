@@ -20,7 +20,7 @@ class CastRequest {
   /// The name of the device that sent it.
   final String from;
 
-  /// When it was sent.
+  /// When it was sent, by this device's clock.
   final DateTime at;
 }
 

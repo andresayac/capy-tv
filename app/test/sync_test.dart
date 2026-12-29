@@ -24,6 +24,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/sync_server.dart';
 
 const _movie = MediaRef(kind: MediaKind.movie, id: 'm1', title: 'Film');
+const _provider = Playlist(
+  id: 'x1',
+  name: 'Provider',
+  type: PlaylistType.xtream,
+  url: 'http://p.test',
+  username: 'a',
+  password: 'pw',
+);
 const _show = Series(id: 's1', name: 'Show');
 final _episode = MediaRef.episode(_show, const Episode(id: 'e1', season: 1, number: 1, title: 'Pilot'));
 
@@ -471,6 +479,87 @@ void main() {
       castRequest.value = null;
       await other.put([await request(again, _ago(Duration.zero))]);
       await eventually(() async => castRequest.value != null);
+      castRequest.value = null;
+      await sync.signOut();
+      other.close();
+    });
+
+    test('send to: a request goes by its nonce, and one from a clock that runs ahead stops no other', () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'cast-nonce@example.com', 'correct horse');
+      await other.put([
+        await other.item('playlist/x1', {'at': _ago(const Duration(minutes: 5)), 'data': _provider.toJson()}),
+      ]);
+      final sync = SyncService.instance;
+      await sync.signIn(server: url, email: 'cast-nonce@example.com', password: 'correct horse');
+      final me = (await sync.devices()).firstWhere((d) => d.current).id;
+
+      /// Whether a request of [at], as another device sends it, plays here.
+      Future<bool> plays(int at, {String? nonce}) async {
+        castRequest.value = null;
+        await other.put([
+          await other.item('cast/$me', {
+            'v': 'cast-1',
+            'at': at,
+            'nonce': ?nonce,
+            'data': {'playlist': 'x1', 'ref': _movie.toJson(), 'position': 0, 'from': 'Phone'},
+          }),
+        ]);
+        await sync.syncNow();
+        await sync.syncNow(); // the socket may have started the one before too early
+        return castRequest.value != null;
+      }
+
+      final now = _ago(Duration.zero), ahead = now + 600000;
+      expect(await plays(ahead), isTrue, reason: 'an older app, on a tablet ten minutes ahead');
+      expect(await plays(ahead), isFalse, reason: 'the same one, fetched again');
+      expect(await plays(now), isTrue, reason: 'then one from a phone with the right time');
+      expect(await plays(now, nonce: 'a'), isTrue);
+      expect(await plays(now + 1, nonce: 'a'), isFalse, reason: 'the same one');
+      expect(await plays(now, nonce: 'b'), isTrue, reason: 'another, however close');
+      expect(await plays(_ago(const Duration(minutes: 5)), nonce: 'c'), isFalse, reason: 'from a while ago');
+      castRequest.value = null;
+      await sync.signOut();
+      other.close();
+    });
+
+    test("send to: times go by the server's clock, however wrong this device's is", () async {
+      if (server == null) return markTestSkipped('no sync server');
+      final other = await _OtherDevice.create(url, 'cast-clock@example.com', 'correct horse');
+      await other.put([
+        await other.item('playlist/x1', {'at': _ago(const Duration(minutes: 5)), 'data': _provider.toJson()}),
+      ]);
+      // A server ten minutes ahead of this device, or this device ten behind: the same to it
+      const ahead = Duration(minutes: 10);
+      final proxy = await _Proxy.start(url, ahead: ahead);
+      addTearDown(proxy.stop);
+      final sync = SyncService.instance;
+      await sync.signIn(server: proxy.url, email: 'cast-clock@example.com', password: 'correct horse');
+      final devices = await sync.devices();
+      final me = devices.firstWhere((d) => d.current).id, them = devices.firstWhere((d) => !d.current).id;
+      Future<RemoteItem> request(int at, String nonce) => other.item('cast/$me', {
+        'v': 'cast-1',
+        'at': at,
+        'nonce': nonce,
+        'data': {'playlist': 'x1', 'ref': _movie.toJson(), 'position': 0, 'from': 'Phone'},
+      });
+      castRequest.value = null;
+      await other.put([await request(_ago(Duration.zero), 'old')]);
+      await sync.syncNow();
+      expect(castRequest.value, isNull, reason: 'ten minutes old, though it seems of now here');
+      await other.put([await request(_ago(const Duration(minutes: 1)) + ahead.inMilliseconds, 'new')]);
+      await eventually(() async => castRequest.value != null);
+      // Home looks at its age again before playing it, by this device's clock
+      final age = DateTime.now().difference(castRequest.value!.at);
+      expect(age.inSeconds, inInclusiveRange(50, 80));
+
+      await sync.cast(to: them, playlistId: 'x1', ref: _episode);
+      final first = (await other.read('cast/$them'))!;
+      expect((first['at'] as int) - _ago(Duration.zero), closeTo(ahead.inMilliseconds, 10000));
+      await sync.cast(to: them, playlistId: 'x1', ref: _episode);
+      final second = (await other.read('cast/$them'))!;
+      expect(first['nonce'], isA<String>());
+      expect(second['nonce'], isNot(first['nonce']));
       castRequest.value = null;
       await sync.signOut();
       other.close();
@@ -981,6 +1070,60 @@ class _OtherDevice {
   }
 
   void close() => client.close();
+}
+
+/// The sync server behind a proxy, whose answers fail for a while or carry another time.
+class _Proxy {
+  _Proxy._(this._server, this._to, this._ahead);
+
+  static Future<_Proxy> start(Uri to, {Duration ahead = Duration.zero}) async {
+    final proxy = _Proxy._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), to, ahead);
+    proxy._server.listen(proxy._pass);
+    return proxy;
+  }
+
+  final HttpServer _server;
+  final Uri _to;
+  final Duration _ahead;
+  final _client = HttpClient();
+  var failing = 0; // how many of the next requests for items get a 502
+  var sockets = 0; // opened so far
+
+  Uri get url => Uri.parse('http://127.0.0.1:${_server.port}/');
+
+  Future<void> stop() async {
+    _client.close(force: true);
+    await _server.close(force: true);
+  }
+
+  Future<void> _pass(HttpRequest req) async {
+    final to = _to.resolve('${req.uri}'.substring(1));
+    final auth = req.headers.value('authorization');
+    if (WebSocketTransformer.isUpgradeRequest(req)) {
+      final up = await WebSocket.connect('${to.replace(scheme: 'ws')}', headers: {'authorization': ?auth});
+      final down = await WebSocketTransformer.upgrade(req);
+      sockets++;
+      up.listen(down.add, onDone: down.close);
+      down.listen(up.add, onDone: up.close);
+      return;
+    }
+    final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
+    if (failing > 0 && req.uri.path.endsWith('items')) {
+      failing--;
+      req.response.statusCode = 502;
+      return req.response.close().then((_) {});
+    }
+    final asked = await _client.openUrl(req.method, to);
+    if (auth != null) asked.headers.set('authorization', auth);
+    asked.headers.contentType = req.headers.contentType;
+    asked.contentLength = body.length;
+    asked.add(body);
+    final answer = await asked.close();
+    req.response.statusCode = answer.statusCode;
+    req.response.headers.contentType = answer.headers.contentType;
+    req.response.headers.date = DateTime.now().add(_ahead);
+    await answer.pipe(req.response);
+  }
 }
 
 /// Secure storage that will not keep the entries [refused].

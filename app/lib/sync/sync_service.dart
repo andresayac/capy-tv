@@ -301,7 +301,7 @@ class SyncService extends ChangeNotifier {
   // the rest, and of its own version, which devices on an older version of the app leave alone
 
   Device? _me; // this device, as the account knows it
-  var _castAt = 0; // the last request played here, so none plays twice
+  Object? _lastCast; // the last request played here, so none plays twice: its nonce, or its time
 
   /// How long a request stays good: one found later (a device that was off) is not played.
   static const castFor = Duration(minutes: 2);
@@ -325,36 +325,38 @@ class SyncService extends ChangeNotifier {
     final playlist = playlists.where((p) => p.id == playlistId).firstOrNull;
     if (playlist == null) throw StateError('no playlist $playlistId');
     final key = 'cast/$to', itemId = await keys.itemId(key);
+    final from = (await _thisDevice())?.name ?? deviceName;
     final envelope = {
       'v': _castVersion,
       'key': key,
-      'at': DateTime.now().millisecondsSinceEpoch,
-      'data': {
-        'playlist': _syncId(playlist),
-        'ref': ref.toJson(),
-        'position': position.inMilliseconds,
-        'from': (await _thisDevice())?.name ?? deviceName,
-      },
+      // By the server's clock: this device's and the other's may be minutes apart
+      'at': client.now,
+      'nonce': Playlist.newId(), // only random: tells this request from any other
+      'data': {'playlist': _syncId(playlist), 'ref': ref.toJson(), 'position': position.inMilliseconds, 'from': from},
     };
     // Not on top of anything: it takes the place of the last request to that device
     await client.put([RemoteItem(itemId, await keys.seal(itemId, envelope))]);
   }
 
   /// A request found in the account: played here if it is for this device, and new.
-  Future<void> _applyCast(Map<String, dynamic> e) async {
+  Future<void> _applyCast(SyncClient client, Map<String, dynamic> e) async {
     final at = e['at'] as int, data = e['data'] as Map<String, dynamic>;
-    if (at <= _castAt || DateTime.now().millisecondsSinceEpoch - at > castFor.inMilliseconds) return;
+    // An older app sends no nonce: its time tells it apart. Only from the last one, not whether it
+    // is later: after one from a device whose clock is ahead, the others' would all seem older
+    final nonce = e['nonce'] ?? at;
+    final age = Duration(milliseconds: max(0, client.now - at));
+    if (nonce == _lastCast || age > castFor) return;
     final me = await _thisDevice();
     if (me == null || e['key'] != 'cast/${me.id}') return;
     final playlist = (await PlaylistStore.instance.load()).where((p) => _syncId(p) == data['playlist']).firstOrNull;
     if (playlist == null) return;
-    _castAt = at;
+    _lastCast = nonce;
     castRequest.value = CastRequest(
       playlistId: playlist.id,
       ref: MediaRef.fromJson(data['ref'] as Map<String, dynamic>),
       position: Duration(milliseconds: data['position'] as int? ?? 0),
       from: data['from'] as String? ?? '',
-      at: DateTime.fromMillisecondsSinceEpoch(at),
+      at: DateTime.now().subtract(age),
     );
   }
 
@@ -715,7 +717,7 @@ class SyncService extends ChangeNotifier {
     // After the playlists: the one a request is in may have just come
     for (final e in casts) {
       try {
-        await _applyCast(e);
+        await _applyCast(client, e);
       } on Object catch (x) {
         debugPrint('sync: skipped a request it cannot take: $x');
       }

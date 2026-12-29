@@ -92,6 +92,23 @@ class SyncClient {
     }
   }
 
+  /// How far the server's clock is ahead of this device's, by its last answer; null before one, and
+  /// where a browser does not show that header.
+  Duration? _ahead;
+
+  /// The time now, in milliseconds, by the server's clock if it is known, else by this device's: what
+  /// devices whose clocks are not right agree on.
+  int get now => DateTime.now().add(_ahead ?? Duration.zero).millisecondsSinceEpoch;
+
+  void _noteClock(String? date) {
+    if (date == null) return;
+    try {
+      _ahead = HttpDate.parse(date).difference(DateTime.now());
+    } on Exception {
+      // No date: as it was
+    }
+  }
+
   /// Creates an account and signs in. [passwordKeys] are the account's keys wrapped with the
   /// password; [recoveryKey] proves the recovery key, and [recoveryKeys] are the keys wrapped
   /// with it. [invite] is the server's invitation code, if it asks for one.
@@ -310,6 +327,7 @@ class SyncClient {
     final http.Response res;
     try {
       final r = await _http.send(req).timeout(timeout);
+      _noteClock(r.headers['date']);
       // The body too, a piece at a time: a line that drops after the headers, its connection left
       // open, would otherwise leave the sync waiting until the app closes. No limit on the whole: a
       // big answer on a slow line is fine while it comes
