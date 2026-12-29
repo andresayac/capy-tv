@@ -157,7 +157,8 @@ function useHandler<E>(list: Handler<E>[], handler: (e: E) => boolean): void {
   const owner = useContext(Owner);
   const ref = useRef(handler);
   ref.current = handler;
-  useEffect(() => {
+  // As it is put on screen, not once drawn: a key pressed right then would get to nobody
+  useLayoutEffect(() => {
     const h: Handler<E> = { owner, run: (e) => ref.current(e) };
     list.push(h);
     return () => {
