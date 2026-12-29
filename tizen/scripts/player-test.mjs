@@ -1338,13 +1338,13 @@ await until('it to play on', async () => { const l = await lab(); return l.opens
 check('played on, it goes on from there', Math.abs((await lab()).seeks.at(-1) - paused.pos) < 1500 && (await lab()).state === 'PLAYING', says((await lab()).seeks, paused.pos));
 
 // Paused in its last seconds, when it drops as "completed"
-await setPos(DURATION - 15000);
+await setPos(DURATION - 8000);
 await wait(400);
 await page.keyboard.press('Pause');
 await until('the pause', async () => (await lab()).state === 'PAUSED');
 const nearEnd = await lab();
 await page.evaluate(() => window.__avplay.listener.onstreamcompleted());
-await wait(1500);
+await wait(3000);
 check('paused near its end, one that "completes" does not start the next', (await lab()).opens === nearEnd.opens && (await lab()).url === nearEnd.url, says((await lab()).opens, nearEnd.opens, (await lab()).url));
 
 // The last episode ends with a side panel open
