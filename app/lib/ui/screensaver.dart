@@ -84,9 +84,14 @@ class _IdleWatcherState extends State<IdleWatcher> with WidgetsBindingObserver {
   Future<void> _relock() async {
     final navigator = widget.navigator.currentState;
     final store = ProfileStore.instance;
-    if (navigator == null || _relocking || !store.current.locked || store.choosing || nowPlaying.value != null) return;
+    if (navigator == null || _relocking || store.choosing || nowPlaying.value != null) return;
+    final p = store.current;
+    // One with adult content and no lock asks where picking it does: not when it opens by itself,
+    // the only one there is or the device's own
+    final adult = p.showsAdult && store.hasPin && store.profiles.length > 1 && store.deviceProfile != p.id;
+    if (!p.locked && !adult) return;
     _relocking = true;
-    final ok = await confirmProfilePin(navigator.context, store.current, forgot: false);
+    final ok = await confirmProfilePin(navigator.context, p, forgot: false);
     _relocking = false;
     if (!ok && navigator.mounted) switchProfile(navigator.context);
   }
