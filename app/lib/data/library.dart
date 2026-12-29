@@ -81,10 +81,7 @@ class MediaRef {
     number: j['number'] as int?,
     tmdb: j['tmdb'] as String?,
     year: j['year'] as int?,
-    epgId: switch ((j['epg'], j['epgShift'])) {
-      (final String id, final int shift) => shiftedEpgId(id, Duration(minutes: shift)),
-      (final id, _) => id as String?,
-    },
+    epgId: j['epg'] as String?,
   );
 
   final MediaKind kind;
@@ -126,9 +123,9 @@ class MediaRef {
     'number': ?number,
     'tmdb': ?tmdb,
     'year': ?year,
-    // The guide's own id, which other providers and earlier versions know, its shift apart
-    if (epgId case final id?)
-      if (plainEpgId(id) case (final plain, final shift)) ...{'epg': plain, 'epgShift': ?shift?.inMinutes},
+    // The guide's own id, which other providers and other versions know. Its shift is not kept: the
+    // list has it, and a TV on an earlier version would send this back without it, over and over
+    if (epgId case final id?) 'epg': plainEpgId(id).$1,
   };
 
   LiveChannel toChannel() => LiveChannel(id: id, name: title, icon: image, url: url);

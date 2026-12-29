@@ -147,6 +147,8 @@ class _Cast implements ChromecastCast {
   final plan = const CastPlan([]);
   @override
   CastTrouble? get trouble => null;
+  @override
+  bool get isOfOpenLibrary => true;
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);

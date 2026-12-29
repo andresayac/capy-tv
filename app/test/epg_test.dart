@@ -388,13 +388,12 @@ void main() {
       expect(await read(twins('itv1.uk', ' tvg-shift="1"')), {'ITV1': later, 'ITV1 +1': later});
     });
 
-    test("saved, it is the guide's id with the shift apart, as other versions read it", () async {
+    test("saved, it is the guide's id and nothing else, as other versions keep it", () async {
       final s = M3uSource(parseM3u(twins('itv1.uk')));
       final [plain, shifted] = [for (final c in await s.liveChannels()) MediaRef.channel(c)];
-      expect(plain.toJson(), allOf(containsPair('epg', 'itv1.uk'), isNot(contains('epgShift'))));
-      expect(shifted.toJson(), allOf(containsPair('epg', 'itv1.uk'), containsPair('epgShift', 60)));
-      expect(MediaRef.fromJson(shifted.toJson()).epgId, shifted.epgId);
-      expect(MediaRef.fromJson(plain.toJson()).epgId, 'itv1.uk');
+      expect(plain.toJson(), containsPair('epg', 'itv1.uk'));
+      expect(shifted.toJson(), containsPair('epg', 'itv1.uk'));
+      expect(shifted.toJson().keys, plain.toJson().keys, reason: 'a TV drops what it does not know, and answers');
     });
   });
 

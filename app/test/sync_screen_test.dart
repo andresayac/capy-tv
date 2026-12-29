@@ -84,6 +84,9 @@ void main() {
     await synced();
     expect(find.text(unreachable), findsNothing);
     await t.runAsync(sync.signOut);
+    // The live socket looks for a server there is none of, which takes as long as the network says:
+    // its limit ends here, whether that has failed yet or not
+    await t.pump(const Duration(seconds: 21));
   });
 
   testWidgets("on a TV the recovery key's button has the focus from the start, and answers a while later", (t) async {

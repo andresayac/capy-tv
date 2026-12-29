@@ -44,7 +44,7 @@ export function switchProfile(): void {
  */
 export async function asM3uList(link: string, p: Playlist, error: unknown): Promise<Playlist | null> {
   if (p.type !== 'xtream' || !xtreamLink(link) || accountRefused(error)) return null;
-  const list: Playlist = { id: p.id, name: p.name, type: 'm3u', url: link.trim(), username: '', password: '', members: [] };
+  const list: Playlist = { id: p.id, name: p.name, type: 'm3u', url: link.trim(), username: '', password: '', members: [], ...(p.extra ? { extra: p.extra } : {}) }; // with the guide's time set for it
   try {
     await verifyPlaylist(list);
     return list;
@@ -253,13 +253,14 @@ export function PlaylistsScreen() {
           </div>
         ))}
         <div class="wrap" style={{ marginTop: '0.2rem' }}>
-          {/* On a TV the phone is the easy way to type a server and a password */}
+          {/* On a TV the phone is the easy way to type a server and a password. Not for a kids profile,
+              whose phone page would take everything out; but the first list is anyone's to add */}
           {list.length === 0 ? (
             <PrimaryButton icon="qr_code_rounded" label={t('addFromPhone')} onPressed={addFromPhone} autofocus />
           ) : (
-            <SecondaryButton icon="qr_code_rounded" label={t('addFromPhone')} onPressed={addFromPhone} />
+            !adultActionsHidden() && <SecondaryButton icon="qr_code_rounded" label={t('addFromPhone')} onPressed={addFromPhone} />
           )}
-          <SecondaryButton icon="add_rounded" label={t('addPlaylist')} onPressed={add} />
+          {(list.length === 0 || !adultActionsHidden()) && <SecondaryButton icon="add_rounded" label={t('addPlaylist')} onPressed={add} />}
           {providers.length >= 2 && !adultActionsHidden() && (
             <div ref={combineBox}>
               <SecondaryButton icon="layers_outlined" label={t('combinePlaylists')} onPressed={combine} />
