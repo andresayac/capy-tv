@@ -37,6 +37,22 @@ export function switchProfile(): void {
   profileStore.switchProfile();
 }
 
+/**
+ * [p], the account in the provider's [link], did not check out, and not because the panel said it
+ * is no good (its API closed, or no Xtream panel behind it): the link itself is tried as the M3U
+ * list it also is. The playlist to save that way, or null.
+ */
+export async function asM3uList(link: string, p: Playlist, error: unknown): Promise<Playlist | null> {
+  if (p.type !== 'xtream' || !xtreamLink(link) || accountRefused(error)) return null;
+  const list: Playlist = { id: p.id, name: p.name, type: 'm3u', url: link.trim(), username: '', password: '', members: [] };
+  try {
+    await verifyPlaylist(list);
+    return list;
+  } catch {
+    return null;
+  }
+}
+
 /** Playlists opened so far: a later one may open while an earlier one closes. */
 let opened = 0;
 /** The playlist open now, until its Home has closed and ended its session. */
@@ -272,22 +288,11 @@ export function AddPlaylistScreen({ initial, done }: { initial?: Playlist; done:
   const [missing, setMissing] = useState(false);
   const link = useRef<string | null>(null); // the provider's link the fields came from
 
-  /**
-   * The account taken from a provider's link did not check out, and not because the panel said it
-   * is no good (its API closed, or no Xtream panel behind it): the link itself is tried as the M3U
-   * list it also is. The playlist saved that way, or null.
-   */
+  /** The link the fields came from, as the M3U list it also is (see asM3uList); null when they changed since. */
   const asList = async (p: Playlist, error: unknown): Promise<Playlist | null> => {
     const x = link.current ? xtreamLink(link.current) : null;
-    if (!x || p.type !== 'xtream' || accountRefused(error)) return null;
-    if (p.url !== x.server || p.username !== x.username || p.password !== x.password) return null; // changed since
-    const list: Playlist = { id: p.id, name: p.name, type: 'm3u', url: link.current!, username: '', password: '', members: [] };
-    try {
-      await verifyPlaylist(list);
-      return list;
-    } catch {
-      return null;
-    }
+    if (!x || p.url !== x.server || p.username !== x.username || p.password !== x.password) return null;
+    return asM3uList(link.current!, p, error);
   };
 
   // A pasted provider link: its server, user and password go to their fields

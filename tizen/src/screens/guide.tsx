@@ -127,7 +127,7 @@ export function GuideScreen({ categories, initial }: { categories: Category[]; i
         {Array.from({ length: DAYS_BACK + 1 }, (_, d) => (
           <div key={d} style={{ marginRight: '0.8rem', flex: 'none' }}>
             <AppChip
-              label={d === 0 ? t('guideToday') : d === 1 ? t('guideYesterday') : new Date(Date.now() - d * 86400000).toLocaleDateString()}
+              label={d === 0 ? t('guideToday') : d === 1 ? t('guideYesterday') : new Date(Date.now() - d * 86400000).toLocaleDateString(language, { weekday: 'short', day: 'numeric', month: 'short' })}
               selected={d === day}
               onTap={() => {
                 setDay(d);

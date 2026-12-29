@@ -208,9 +208,20 @@ export class EpgGuide {
       .slice(0, count);
   }
 
-  /** Programmes overlapping [from, to). */
+  /**
+   * Programmes overlapping [from, to). Only those are made into entries, and not kept: a search asks
+   * this of every channel, and the whole guide as entries takes hundreds of MB.
+   */
   between(channelId: string | undefined, from: number, to: number): EpgEntry[] {
-    return this.forChannel(channelId).filter((e) => e.end.getTime() > from && e.start.getTime() < to);
+    if (!channelId) return [];
+    const k = key(channelId);
+    if (this.entries[k]) return this.entries[k].filter((e) => e.end.getTime() > from && e.start.getTime() < to);
+    const d = this.shiftOf(k);
+    const out: EpgEntry[] = [];
+    for (const [s, e, title, description] of this.programmes[k] || []) {
+      if (e + d > from && s + d < to) out.push({ title, description, start: new Date(s + d), end: new Date(e + d) });
+    }
+    return out;
   }
 }
 

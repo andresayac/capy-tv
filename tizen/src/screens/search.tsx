@@ -214,7 +214,9 @@ function Results({ index, q, item, remember }: { index: SearchIndex; q: SearchQu
   const found = useMemo(() => index.search(q), [index, q]);
   const [allChannels, setAllChannels] = useState(false);
   useEffect(() => setAllChannels(false), [q]); // a new search starts with a dozen again
-  const onAir = searchGuide(holder.guide, data.live, q).slice(0, SHOWN_CHANNELS);
+  // As above, not on every key typed; and again a minute later, as what is on now changes
+  const minute = Math.floor(Date.now() / 60000);
+  const onAir = useMemo(() => searchGuide(holder.guide, data.live, q).slice(0, SHOWN_CHANNELS), [holder.guide, data, q, minute]);
   if (!found.movies.length && !found.series.length && !found.channels.length && !onAir.length) {
     return (
       <div style={{ paddingTop: '6rem' }}>

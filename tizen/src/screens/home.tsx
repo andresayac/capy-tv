@@ -10,7 +10,7 @@ import { profileStore, showsAdult } from '../data/profiles';
 import { settings } from '../data/settings';
 import { CombinedSource } from '../data/combined';
 import { XtreamSource } from '../data/xtream';
-import { t } from '../i18n';
+import { language, t } from '../i18n';
 import { Keys } from '../platform/tv';
 import { AppLogo, CapyMessage, capyMoodForError, Focusable, Icon, IconButton, SecondaryButton, useNotifier } from '../ui/components';
 import { activeLayer, focus, focusables, focused, noteUserAction } from '../ui/focus';
@@ -105,7 +105,7 @@ function warnExpiry(p: Playlist, account?: AccountInfo): void {
   } catch {
     // No storage: said every time, then
   }
-  const date = ends.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+  const date = ends.toLocaleDateString(language, { month: 'long', day: 'numeric' });
   setTimeout(() => toast(t('serviceEndsSoon', { name: p.name, date })), 1500);
 }
 

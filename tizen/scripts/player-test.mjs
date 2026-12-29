@@ -3,9 +3,14 @@
 // skip is on its way, the next episode offered in an episode's last half minute, a film that goes
 // quiet, a version picked by hand, a slow resume, the picture's fit, the subtitles' size and band,
 // what is remembered about AVPlay's refusals, a live channel's list and My list, what another
-// device sends here, a series' episodes and intro, and the stream info.
+// device sends here, a series' episodes and intro, and the stream info. Then what the screens around
+// it do: OK pressed twice while the provider answers, a film that drops while paused, a day's time
+// used up, a panel left open at the end, a movie for adults in a kids profile, the PIN and its wait, a
+// profile changed on another device, a playlist from the phone, dates in the app's language, and the
+// guide searched.
 //
 //   node scripts/build.mjs && node scripts/player-test.mjs        exits 1 when a check fails
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -34,15 +39,31 @@ const stamp = (ms) => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 
 const programmes = Array.from({ length: GUIDED }, (_, i) => `<programme start="${stamp(now * 1000 - 600000)}" stop="${stamp(now * 1000 + 3 * 3600000)}" channel="ch${i + 1}"><title>Programme ${i + 1}</title></programme>`);
 const XMLTV = `<?xml version="1.0" encoding="UTF-8"?><tv>${programmes.join('')}</tv>`;
 
+// The accounts by name: "live" and "ending" (which ends in days) have channels, "kids" two films in a
+// category for children, one of them rated for adults in its own record alone, the other's record failing
+const hasChannels = (q) => ['live', 'ending'].includes(q.get('username'));
+const hasFilms = (q) => q.get('username') === 'kids';
+const ends = (now + 3 * 86400) * 1000;
+let infoDelay = 0; // how long a series' or a movie's record takes
+let logins = 0;
+
 function api(q) {
   switch (q.get('action')) {
     case null:
+      logins++;
       // The account "full" has every connection it allows in use elsewhere
-      return q.get('username') === 'full' ? { ...auth, user_info: { ...auth.user_info, active_cons: '2' } } : auth;
+      if (q.get('username') === 'full') return { ...auth, user_info: { ...auth.user_info, active_cons: '2' } };
+      return q.get('username') === 'ending' ? { ...auth, user_info: { ...auth.user_info, exp_date: String(ends / 1000) } } : auth;
+    case 'get_vod_categories':
+      return hasFilms(q) ? [{ category_id: '1', category_name: 'Infantil', parent_id: 0 }] : [];
+    case 'get_vod_streams':
+      return hasFilms(q) ? [1, 2].map((i) => ({ num: i, name: `Little Film ${i}`, stream_id: 3000 + i, stream_icon: '', category_id: '1', container_extension: 'mp4', added: String(now - i * 3600) })) : [];
+    case 'get_vod_info':
+      return q.get('vod_id') === '3001' ? { info: { name: 'Little Film 1', mpaa_rating: 'R' }, movie_data: { stream_id: 3001 } } : null;
     case 'get_live_categories':
-      return q.get('username') === 'live' ? [{ category_id: '1', category_name: 'News', parent_id: 0 }] : [];
+      return hasChannels(q) ? [{ category_id: '1', category_name: 'News', parent_id: 0 }] : [];
     case 'get_live_streams':
-      return q.get('username') === 'live' ? channels : [];
+      return hasChannels(q) ? channels : [];
     case 'get_series_categories':
       return [{ category_id: '1', category_name: 'Drama', parent_id: 0 }];
     case 'get_series':
@@ -81,7 +102,7 @@ const server = http.createServer((req, res) => {
     return send({}, 404);
   }
   if (u.pathname === '/hang.mp4') return; // never answers: what the <video> does with it is not the point
-  if (u.pathname === '/films.m3u') {
+  if (u.pathname === '/films.m3u' || u.pathname === '/get.php') {
     res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
     return res.end(FILMS);
   }
@@ -90,8 +111,11 @@ const server = http.createServer((req, res) => {
     return res.end(XMLTV);
   }
   if (u.pathname === '/player_api.php') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify(api(u.searchParams)));
+    // "closed" is a panel whose API is, though it gives its list; a film with no record is a 500
+    const closed = u.searchParams.get('username') === 'closed';
+    const answer = closed ? null : api(u.searchParams);
+    res.writeHead(closed ? 404 : answer === null ? 500 : 200, { 'Content-Type': 'application/json' });
+    return setTimeout(() => res.end(JSON.stringify(answer)), /_info$/.test(u.searchParams.get('action') || '') ? infoDelay : 0);
   }
   const file = path.join(WWW, u.pathname === '/' ? 'index.html' : decodeURIComponent(u.pathname));
   if (!file.startsWith(WWW) || !fs.existsSync(file)) {
@@ -106,9 +130,14 @@ const ORIGIN = `http://127.0.0.1:${server.address().port}`;
 
 // ---- AVPlay, and the TV around it ---------------------------------------------------------------
 
-function standIn({ duration, origin, films, live, account }) {
+function standIn({ duration, origin, films, live, account, user, seed }) {
+  // What the TV already had, the first time only
+  if (seed && !sessionStorage.getItem('seeded')) {
+    sessionStorage.setItem('seeded', '1');
+    for (const k of Object.keys(seed)) localStorage.setItem(k, typeof seed[k] === 'string' ? seed[k] : JSON.stringify(seed[k]));
+  }
   if (account) localStorage.setItem('sync.account', JSON.stringify(account));
-  localStorage.setItem('playlists', JSON.stringify([films ? { id: 'm1', name: 'Films', type: 'm3u', url: films, username: '', password: '', members: [] } : { id: 'p1', name: 'Test', type: 'xtream', url: origin, username: live ? 'live' : 'u', password: 'p', members: [] }]));
+  localStorage.setItem('playlists', JSON.stringify([films ? { id: 'm1', name: 'Films', type: 'm3u', url: films, username: '', password: '', members: [] } : { id: 'p1', name: 'Test', type: 'xtream', url: origin, username: user || (live ? 'live' : 'u'), password: 'p', members: [] }]));
   if (films) localStorage.setItem('streamStats', JSON.stringify({ 'b.test:2': new Array(24).fill(800) })); // the second server is known to be quick
   const lab = (window.__av = { latency: 1500, offset: 0, inFlight: 0, maxInFlight: 0, seeks: [], url: '', opens: 0, frozen: false, refuse: '', refuseBy: 'callback', webOk: null, rects: [], modes: [], modeRefused: '', streams: [] });
   // hls.js's way out, without a stream: null plays for real, true starts, false refuses
@@ -1123,6 +1152,55 @@ await until('the episode sent', async () => { const l = await lab(); return /\/1
 check('sent while another plays, that one goes and this one takes its place', (await page.locator('.player-overlay').count()) === 1 && (await lab()).opens === castWhilePlaying.opens + 1, says((await lab()).opens, castWhilePlaying.opens));
 check('from the start, as it was there', (await lab()).seeks.length === 0 || (await lab()).seeks.at(-1) === castWhilePlaying.seeks.at(-1), says((await lab()).seeks));
 
+// On Home, OK on a card and something sent while the provider answers: what was sent is not lost
+await setPos(60000);
+await wait(400);
+await page.keyboard.press('Escape');
+await until('the player to close', async () => !(await inPlayer()));
+await until('Continue watching', () => page.evaluate(() => /Continue watching/.test(document.body.innerText)));
+infoDelay = 2000;
+await wait(500);
+const focusOn = (re) => page.evaluate((r) => { const e = Array.from(document.querySelectorAll('.f')).filter((x) => x.offsetParent && new RegExp(r).test(`${x.textContent}|${x.getAttribute('aria-label') || ''}`)).pop(); if (e) e.focus(); return !!e; }, re);
+const players = () => page.locator('.player-overlay').count();
+await until('its card', () => focusOn('min left'));
+const beforeBoth = await lab();
+await page.keyboard.press('Enter');
+await wait(300);
+sendHere('tv1', episodeSent(2), 0);
+await syncNow();
+await until('the one sent', async () => { const l = await lab(); return /\/102\./.test(l.url) && l.state === 'PLAYING'; });
+await wait(2500);
+check('sent while a card waits for the provider, it plays, and it alone', (await players()) === 1 && (await lab()).opens === beforeBoth.opens + 1, says(await players(), (await lab()).opens, beforeBoth.opens));
+infoDelay = 0;
+await page.keyboard.press('Escape');
+await until('the player to close', async () => !(await inPlayer()));
+
+// ---- the profile in use made a kids one on the phone
+
+const toTab = async (n) => {
+  for (let i = 0; i < 8 && !(await page.evaluate(() => !!document.activeElement.closest('[data-rail]'))); i++) await press('ArrowLeft', 1, 120);
+  await press('ArrowUp', 5, 120);
+  await press('ArrowDown', n, 120);
+  await press('Enter', 1, 300);
+};
+const bodyText = () => page.evaluate(() => document.body.innerText);
+await toTab(2);
+await until('the series', async () => /Show 1/.test(await bodyText()));
+await page.evaluate(() => { document.querySelector('[data-rail]').old = true; });
+const loginsBefore = logins;
+{
+  const id = castKeys.itemId('profiles');
+  sync.items.push({ rev: ++sync.rev, id, payload: castKeys.seal(id, { v: 2, key: 'profiles', data: { profiles: [{ id: 'main', name: 'Ana', kids: true, at: Date.now() }] } }) });
+}
+await syncNow();
+const anew = () => page.evaluate(() => { const r = document.querySelector('[data-rail]'); return !!r && !r.old; });
+await until('the playlist to open again', anew).catch(() => {});
+await wait(800);
+check('made a kids one on the phone, the open playlist opens again, once', (await anew()) && logins === loginsBefore + 1, says(await anew(), logins - loginsBefore));
+await toTab(2);
+await wait(1200);
+check('and lists only what a kids profile may see', !/Show 1/.test(await bodyText()));
+
 await castContext.close();
 
 // ---- a refusal in a combined list: the account asked is the one the stream is from ----------------
@@ -1170,6 +1248,253 @@ await until('the account to answer', busy, 5000).catch(() => {});
 check('refused in a combined list, the panel says the connections of the account it is from are all in use', await busy(), await page.evaluate(() => document.body.innerText.slice(-400)));
 
 await bothContext.close();
+
+// ---- the screens around the player: each with a TV of its own -----------------------------------
+
+const boot = async (opts = {}) => {
+  const context = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'capytv-player-')), {
+    channel: 'msedge',
+    headless: true,
+    viewport: { width: 1920, height: 1080 },
+    locale: 'en-US',
+  });
+  page = context.pages()[0] || (await context.newPage());
+  await page.addInitScript(standIn, { duration: DURATION, origin: ORIGIN, ...opts });
+  await page.goto(`${ORIGIN}/index.html`);
+  return context;
+};
+const atHome = async () => {
+  await until('Home', () => page.getByRole('heading', { name: /^(Home|Inicio)$/ }).count().then((n) => n > 0));
+  await wait(800);
+};
+const hide = (gone) => page.evaluate((h) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, gone);
+/** The TV's date moved by [ms]; the time the app has been running is not. */
+const moveDate = (ms) => page.evaluate((d) => { const was = Date.now.bind(Date); Date.now = () => was() + d; }, ms);
+const pinOf = (pin) => ({ salt: 's', hash: createHash('sha256').update(`s:${pin}`).digest('base64'), at: 1 });
+/** Each digit once the pad shows the one before: on a slow machine they would get lost. */
+const typePin = async (pin) => {
+  const shown = (n) => until(`${n} digits`, () => page.locator(`[data-layer="dialog"] [aria-label="${n} of 4 digits"]`).count().then((c) => c > 0));
+  for (let i = 0; i < pin.length; i++) {
+    await shown(i);
+    await page.keyboard.press(pin[i]);
+  }
+};
+const pinAsked = () => page.evaluate(() => /Enter the PIN/i.test((document.querySelector('[data-layer="dialog"]') || { innerText: '' }).innerText));
+const pinWait = async () => Number((/Wait (\d+) s/.exec(await bodyText()) || [])[1] || 0);
+
+// OK twice while the provider answers, then once and off to another tab
+infoDelay = 2500;
+let tv = await boot({ seed: { 'library.p1': { history: [{ ref: episodeSent(1), pos: 60000, dur: DURATION, at: Date.now() }] } } });
+await atHome();
+await until('Continue watching', () => focusOn('min left'));
+await page.keyboard.press('Enter');
+await wait(700);
+check('while the provider answers it says so', /Connecting/.test(await bodyText()));
+await page.keyboard.press('Enter');
+await until('the player', inPlayer);
+await wait(3500);
+check('OK twice on Continue watching opens one player', (await players()) === 1 && (await lab()).opens === 1, says(await players(), (await lab()).opens));
+await page.keyboard.press('Escape');
+await until('the player to close', async () => !(await inPlayer()), 3000).catch(() => {});
+check('and one Back leaves it', !(await inPlayer()));
+await until('its card', () => focusOn('min left'));
+await page.keyboard.press('Enter');
+await wait(300);
+await toTab(2);
+await wait(3000);
+check('gone to another tab meanwhile, it does not play over it', !(await inPlayer()) && (await lab()).opens === 1, says((await lab()).opens));
+infoDelay = 0;
+
+// A film whose connection drops while it is paused
+await toTab(0);
+await until('its card', () => focusOn('min left'));
+await page.keyboard.press('Enter');
+await until('it to play where it was', async () => { const l = await lab(); return l.state === 'PLAYING' && l.inFlight === 0 && l.pos >= 60000; });
+await hidden();
+await page.keyboard.press('Enter');
+await until('the pause', async () => (await lab()).state === 'PAUSED');
+const paused = await lab();
+await page.evaluate(() => window.__avplay.listener.onerror('PLAYER_ERROR_CONNECTION_FAILED'));
+await wait(4000);
+check('paused, a film whose connection drops is not opened again by itself', (await lab()).opens === paused.opens, says((await lab()).opens, paused.opens));
+check('the bar stays where it was', Math.abs((await shownAt()) - paused.pos) < 1500, says(await shownAt(), paused.pos));
+await press('Enter');
+await until('it to play on', async () => { const l = await lab(); return l.opens === paused.opens + 1 && l.state === 'PLAYING' && l.inFlight === 0 && l.seeks.length > paused.seeks.length; }).catch(() => {});
+check('played on, it goes on from there', Math.abs((await lab()).seeks.at(-1) - paused.pos) < 1500 && (await lab()).state === 'PLAYING', says((await lab()).seeks, paused.pos));
+
+// The last episode ends with a side panel open
+await wake();
+await toDock('Episodes');
+await press('Enter', 1, 500);
+await focusOn('Chapter 3');
+await page.keyboard.press('Enter');
+await until('the last episode', async () => { const l = await lab(); return /\/103\./.test(l.url) && l.pos >= 1000; });
+await wake();
+await toDock('Episodes');
+await press('Enter', 1, 500);
+await setPos(DURATION - 1000);
+await until('the player to close', async () => !(await inPlayer()));
+await wait(300);
+check('the last title over, the side panel open goes with the player', (await page.locator('.player-panel').count()) === 0);
+await tv.close();
+
+// A kids profile's time for today, on a live channel
+const today = new Date();
+const usedToday = `watch.main.${today.getFullYear()}-${today.getMonth() + 1}-${today.getDate()}`;
+const child = { profiles: [{ id: 'main', name: 'Kid', at: 1, minutes: 1 }] };
+const timeUp = async () => /That.s all for today/.test(await bodyText());
+const openChannel = async () => {
+  await atHome();
+  await toTab(3);
+  await until('the channels', () => page.evaluate(`!!${channelCard(1)}`));
+  await page.evaluate(`${channelCard(1)}.focus()`);
+  await page.keyboard.press('Enter');
+};
+for (const [used, when] of [[55, 'while it played'], [60, 'before it opened']]) {
+  tv = await boot({ live: true, seed: { profiles: child, [usedToday]: String(used) } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openChannel();
+  await until('the time to be up', timeUp, 20000);
+  await hide(true);
+  await wait(300);
+  await hide(false);
+  await wait(2500);
+  check(`the time up ${when}, leaving the app and coming back does not play the channel`, (await timeUp()) && (await lab()).state === 'NONE' && !errors.length, says((await lab()).state, (await lab()).opens, errors));
+  await tv.close();
+}
+
+// A movie rated for adults in its own record alone, in a kids profile
+infoDelay = 1500;
+const kidWithPin = { profiles: [{ id: 'main', name: 'Kid', kids: true, at: 1 }], pin: pinOf('1234') };
+const openFilm = async (n) => {
+  await until('the film', () => focusOn(`^Little Film ${n}`));
+  await press('Enter', 1, 300);
+  await onPlay();
+  await page.keyboard.press('Enter');
+};
+tv = await boot({ user: 'kids', seed: { profiles: kidWithPin } });
+await atHome();
+await toTab(1);
+await openFilm(1);
+await until('the PIN or the player', async () => (await pinAsked()) || (await inPlayer()));
+check('a movie its record rates for adults asks a kids profile for the PIN, though Play came before the record', (await pinAsked()) && (await lab()).opens === 0, says(await pinAsked(), (await lab()).opens));
+await typePin('1234');
+await until('it to play', async () => (await lab()).state === 'PLAYING').catch(() => {});
+check('and plays with it', (await lab()).state === 'PLAYING');
+await page.keyboard.press('Escape');
+await until('the player to close', async () => !(await inPlayer()));
+await press('Escape', 1, 500);
+await openFilm(2);
+await until('it to play', async () => (await lab()).state === 'PLAYING' && /3002/.test((await lab()).url)).catch(() => {});
+check('one whose record does not come plays as listed', /3002/.test((await lab()).url) && !(await pinAsked()), (await lab()).url);
+await tv.close();
+tv = await boot({ user: 'kids', seed: { profiles: { profiles: kidWithPin.profiles } } });
+await atHome();
+await toTab(1);
+await openFilm(1);
+await until('it to say so', async () => /This title is for adults/.test(await bodyText())).catch(() => {});
+check('with no PIN to ask for it says why it does not play', /This title is for adults/.test(await bodyText()) && (await lab()).opens === 0);
+await tv.close();
+infoDelay = 0;
+
+// A profile that shows adult content, not locked, on a TV left for the night; and the wait after wrong PINs
+tv = await boot({ seed: { profiles: { profiles: [{ id: 'main', name: 'Dad', adult: true, at: 1 }, { id: 'k1', name: 'Kid', kids: true, at: 1 }], pin: pinOf('1234') } } });
+await until('who is watching', () => focusOn('^.?Dad'));
+await press('Enter', 1, 400);
+await typePin('1234');
+await atHome();
+await hide(true);
+await moveDate(21 * 60000);
+await hide(false);
+await until('the PIN', pinAsked, 3000).catch(() => {});
+check('a profile with adult content asks for the PIN again after a long time away, though not locked', await pinAsked());
+for (let i = 0; i < 5; i++) {
+  await typePin('9999');
+  await wait(150);
+}
+const wait1 = await pinWait();
+check('five wrong PINs and it waits', wait1 > 20 && wait1 <= 30, String(wait1));
+await moveDate(3600000);
+await wait(1200);
+check('moving the date ahead does not skip the wait', (await pinWait()) > 0, String(await pinWait()));
+await moveDate(-48 * 3600000);
+await wait(1200);
+check('nor does moving it back make it longer', (await pinWait()) > 0 && (await pinWait()) < 30, String(await pinWait()));
+await page.evaluate(() => localStorage.setItem('pin.until', String(Date.now() + 365 * 86400000)));
+await page.goto(`${ORIGIN}/index.html`);
+await until('who is watching', () => focusOn('^.?Dad'));
+await press('Enter', 1, 400);
+const wait2 = await pinWait();
+check('one from when the date was a year ahead is no longer than the longest', wait2 > 890 && wait2 <= 900, String(wait2));
+const kept = await page.evaluate(() => Number(localStorage.getItem('pin.until')) - Date.now());
+check('and goes on from there if the app starts again', kept > 0 && kept <= 900000, String(kept));
+await tv.close();
+
+// Saved on this TV, a change to the profile in use opens its playlist again once
+tv = await boot({ seed: { profiles: { profiles: [{ id: 'main', name: 'Ana', at: 1 }], pin: pinOf('1234') } } });
+await atHome();
+await toTab(5); // Settings
+await until('the profiles', () => focusOn('Profiles and parental control'));
+await press('Enter', 1, 400);
+await typePin('1234');
+await until('Ana', () => focusOn('Ana'));
+await press('Enter', 1, 500);
+await until('the switch', () => focusOn('^Kids'));
+await press('Enter', 1, 200);
+await focusOn('^Save');
+const loginsNow = logins;
+await page.keyboard.press('Enter');
+await wait(400);
+await atHome();
+await wait(1500);
+check('made a kids one on this TV, its playlist opens again, once', logins === loginsNow + 1 && (await page.locator('[data-rail]').count()) === 1, says(logins - loginsNow, await page.locator('[data-rail]').count()));
+
+// A playlist sent from the phone
+const fromPhone = (j) => page.evaluate((x) => {
+  const c = window.capyCompanion;
+  return c.answer({ id: '1', method: 'POST', path: '/api/playlists', body: { sealed: c.seal.seal('/api/playlists', x) } });
+}, j);
+const lists = () => page.evaluate(() => JSON.parse(localStorage.getItem('playlists')));
+let sent = await fromPhone({ type: 'xtream', name: 'Test', url: new URL(ORIGIN).host, username: 'u', password: 'new' });
+check('sent from the phone without http://, an account already here gets its new password', sent[0] === 200 && (await lists()).length === 1 && (await lists())[0].password === 'new', says(sent, (await lists()).length));
+const providerLink = `${ORIGIN}/get.php?username=closed&password=p&type=m3u_plus`;
+sent = await fromPhone({ type: 'xtream', name: 'Closed', url: providerLink });
+const added = (await lists()).at(-1);
+check('a provider\'s link whose panel has its API closed is saved as the list it also is', sent[0] === 200 && added.type === 'm3u' && added.url === providerLink, says(sent, added));
+sent = await fromPhone({ type: 'xtream', name: 'Closed', url: ORIGIN, username: 'closed', password: 'p' });
+check('an account typed in with no link says what is wrong, as before', sent[0] === 422 && (await lists()).length === 2, says(sent));
+await tv.close();
+
+// Spanish chosen in Settings, on a TV in English
+tv = await boot({ user: 'ending', seed: { language: 'es' } });
+await atHome();
+const endsOn = new Date(ends).toLocaleDateString('es', { month: 'long', day: 'numeric' });
+await until('the notice', async () => /vence el/.test(await bodyText())).catch(() => {});
+check('the day the service ends is in the app\'s language', (await bodyText()).includes(`vence el ${endsOn}`), endsOn);
+await toTab(3);
+await until('the guide\'s button', () => focusOn('\\|Gu[ií]a'));
+await press('Enter', 1, 800);
+const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' });
+check('and so are the days of the guide', (await bodyText()).includes(twoDaysAgo), twoDaysAgo);
+
+// The guide searched: what is found, and nothing of the rest kept as entries
+const searchCode = (await (await import('esbuild')).build({ stdin: { contents: "export { EpgGuide } from './src/data/epg'; export { searchGuide, SearchQuery } from './src/data/search';", resolveDir: path.join(WWW, '..', '..'), loader: 'ts' }, bundle: true, write: false, format: 'iife', globalName: 'guideSearch', platform: 'browser', jsx: 'automatic', jsxImportSource: 'preact', define: { __TMDB_KEY__: '""', __BUILD__: '""', __SYNC_SERVER__: '""', __AI_MODEL__: '""', __AI_BASE_URL__: '""', __AI_API_KEY__: '""' }, logLevel: 'error' })).outputFiles[0].text;
+await page.addScriptTag({ content: searchCode });
+const searched = await page.evaluate(() => {
+  const { EpgGuide, SearchQuery, searchGuide } = window.guideSearch;
+  const H = 3600000;
+  const at = Date.now();
+  const guide = new EpgGuide({ a: [[at - H, at + H, 'News', ''], [at + H, at + 2 * H, 'Football', 'd']], b: [[at - 3 * H, at - 2 * H, 'Football', '']], c: [[at + 20 * H, at + 21 * H, 'Football', '']] }, {}, null, { b: 2.5 * H });
+  const found = searchGuide(guide, ['a', 'b', 'c'].map((id) => ({ id, name: id, epgId: id, archiveDays: 0 })), new SearchQuery('football'), at);
+  return { found: found.map((x) => [x.channel.id, (x.programme.start.getTime() - at) / H]), kept: Object.keys(guide.entries).length, whole: guide.forChannel('a').length };
+});
+check('the guide searched finds what is on and what comes, each channel at its own times', JSON.stringify(searched.found) === '[["b",-0.5],["a",1]]', says(searched));
+check('and keeps none of it as entries, which are made for the channels shown', searched.kept === 0 && searched.whole === 2, says(searched));
+await tv.close();
 server.close();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

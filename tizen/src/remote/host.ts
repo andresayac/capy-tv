@@ -5,13 +5,14 @@
 // bridge (relay.ts), every message sealed with a key that only the QR carries: the server cannot
 // read any of it. It runs only while some screen holds it.
 import { backupTooNew, exportBackup, importBackup, isBackup } from '../data/backup';
-import { createPlaylist, Playlist, playlistStore, verifyPlaylist } from '../data/playlists';
+import { createPlaylist, playlistStore, sameAccount, verifyPlaylist } from '../data/playlists';
 import { SourceException } from '../data/source';
 import { log } from '../log';
 import { deviceName, Keys } from '../platform/tv';
 import { SyncClient, SyncException } from '../sync/client';
 import { syncService } from '../sync/service';
 import { t } from '../i18n';
+import { asM3uList } from '../screens/playlists';
 import { problemText } from '../screens/sync';
 import { Notifier } from '../ui/components';
 import { maybePop, toast } from '../ui/router';
@@ -326,16 +327,19 @@ class CompanionHost extends Notifier {
     const j = this.opened(c) as Record<string, string> | null;
     if (!j) return [400, { error: 'sealed' }];
     const type = j.type === 'm3u' ? 'm3u' : 'xtream';
-    const p = createPlaylist({ type, url: j.url || '', name: j.name || '', username: j.username || '', password: j.password || '' });
+    let p = createPlaylist({ type, url: j.url || '', name: j.name || '', username: j.username || '', password: j.password || '' });
     if (!p.url || (p.type === 'xtream' && (!p.username || !p.password))) return [400, { error: 'missing' }];
     try {
       await verifyPlaylist(p);
     } catch (e) {
-      // The phone shows the same message the app would
-      if (e instanceof SourceException) return [422, { error: e.error, detail: e.detail }];
-      throw e;
+      if (!(e instanceof SourceException)) throw e;
+      // As the app's own form does; when the list fails too, the phone shows the same message the
+      // app would: the account's
+      const list = await asM3uList(j.url || '', p, e);
+      if (!list) return [422, { error: e.error, detail: e.detail }];
+      p = list;
     }
-    const same = playlistStore.playlists.filter((x: Playlist) => x.type === p.type && x.url === p.url && x.username === p.username)[0];
+    const same = playlistStore.playlists.filter((x) => sameAccount(x, p))[0];
     if (same) playlistStore.update({ ...same, password: p.password });
     else playlistStore.add(p);
     this.emit({ kind: 'playlist', name: p.name });
