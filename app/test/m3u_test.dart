@@ -281,6 +281,8 @@ void main() {
     ]);
     expect(m3uGuideUrls('#EXTM3U x-tvg-url="" url-tvg="http://e/a.xml"'), ['http://e/a.xml']);
     expect(m3uGuideUrls('#EXTM3U x-tvg-url=""'), isEmpty);
+    expect(m3uGuideUrls('#EXTM3U x-tvg-url= url-tvg="http://e/a.xml"'), ['http://e/a.xml']);
+    expect(m3uGuideUrls('#EXTM3U x-tvg-url = "http://e/a.xml"'), ['http://e/a.xml']);
   });
 
   test('a quote missing, or one too many, loses neither the name nor the group', () {
@@ -295,11 +297,14 @@ void main() {
         'http://s/3.ts',
         '#EXTINF:-1 tvg-name="Uno, dos"',
         'http://s/4.ts',
+        '#EXTINF:-1 tvg-logo=" group-title="Noticias",La 5',
+        'http://s/5.ts',
       ].join('\n'),
     );
-    expect(e.map((x) => x.name), ['La 1, HD', 'Monitor 27" HD', 'La 3', 'Uno, dos']);
+    expect(e.map((x) => x.name), ['La 1, HD', 'Monitor 27" HD', 'La 3', 'Uno, dos', 'La 5']);
     expect(e.map((x) => x.group).take(2), ['Noticias', 'Screens']);
     expect(e[0].logo, 'http://l/a.png');
+    expect((e[4].logo, e[4].group), (null, 'Noticias'), reason: 'an empty value is none here too');
   });
 
   test('a value after the bar that is no percent encoding is taken as written, and the list opens', () {

@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:iptv_player/data/catalog.dart';
 import 'package:iptv_player/data/combined.dart';
 import 'package:iptv_player/data/epg.dart';
@@ -254,6 +256,34 @@ void main() {
     expect(find.textContaining('Other, Third did not answer'), findsOneWidget);
     await t.pumpWidget(frame(HomeScreen(key: UniqueKey(), playlist: playlist, source: FakeSource())));
     await t.pumpAndSettle(const Duration(seconds: 1));
+  });
+
+  testWidgets('an update that fails leaves nothing behind asking the panel for its login', (t) async {
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider'); // no disk: only the panel is asked
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      pathProvider,
+      (_) async => throw PlatformException(code: ''),
+    );
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(pathProvider, null));
+    var asked = 0;
+    final down = MockClient((_) async {
+      asked++;
+      return http.Response('', 503);
+    });
+    await t.pumpWidget(frame(HomeScreen(playlist: playlist, source: FakeSource())));
+    await t.pumpAndSettle();
+    Object? error;
+    unawaited(
+      http.runWithClient(openPlaylist.value!.refresh, () => down).then((_) {}, onError: (Object e) => error = e),
+    );
+    for (var i = 0; i < 50 && error == null; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(error, isNotNull);
+    final before = asked;
+    expect(before, greaterThan(0));
+    await t.pump(const Duration(minutes: 2));
+    expect(asked, before);
   });
 
   testWidgets('Ctrl+K goes to the search; what is typed shows in Home’s Search tab', (t) async {

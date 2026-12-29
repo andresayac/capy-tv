@@ -697,10 +697,10 @@ class EpgEntry {
   }
 
   /// Whether [text], decoded from [written], is what was meant. Plain words that only look like
-  /// base64 may give UTF-8 too: of control characters, which no title has ("Film"), or a letter
-  /// among signs ("Kids" gives "*'l").
+  /// base64 may give UTF-8 too: with control characters ("Film"), or a letter among signs ("Kids"
+  /// gives "*'l"). In a long text one of those is only a stray one of the panel's.
   static bool _reads(String text, String written) {
-    if (_control.hasMatch(text)) return false;
+    if (_control.allMatches(text).length * 10 > text.length) return false;
     final signs = _sign.allMatches(text).length;
     return signs * 2 <= text.length || signs == text.length || !_word.hasMatch(written);
   }

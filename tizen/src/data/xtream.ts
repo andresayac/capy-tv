@@ -529,9 +529,10 @@ export function decodeBase64(s: string): string {
   }
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    // Plain words that only look like base64 may give UTF-8 too: of control characters, which no
-    // title has ("Film"), or a letter among signs ("Kids" gives "*'l")
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return s;
+    // Plain words that only look like base64 may give UTF-8 too: with control characters ("Film"),
+    // or a letter among signs ("Kids" gives "*'l"). In a long text one of those is only a stray one
+    // of the panel's
+    if ((text.match(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g) || []).length * 10 > text.length) return s;
     const signs = (text.match(/[!-/:-@[-`{-~]/g) || []).length;
     return signs * 2 <= text.length || signs === text.length || !/^[A-Za-z][a-z]+$|^[A-Z]+$/.test(s) ? text : s;
   } catch {

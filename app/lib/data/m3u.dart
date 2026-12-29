@@ -81,9 +81,11 @@ const _headerNames = {
   'cookie': 'Cookie',
 };
 
-String _unquoted(String v) {
+/// [v] without its quotes; with [unclosed], also without the one of a value never closed.
+String _unquoted(String v, {bool unclosed = false}) {
   v = v.trim();
-  return v.length >= 2 && (v[0] == '"' || v[0] == "'") && v[v.length - 1] == v[0] ? v.substring(1, v.length - 1) : v;
+  if (v.length >= 2 && (v[0] == '"' || v[0] == "'") && v[v.length - 1] == v[0]) return v.substring(1, v.length - 1);
+  return unclosed && v.startsWith('"') ? v.substring(1).trim() : v;
 }
 
 /// [v] decoded ("http%3A%2F%2Fx"), or as it is written when that is no percent encoding ("50%", "ó"):
@@ -198,8 +200,7 @@ class M3uReader {
       // Empty values are none: group-title="" is no group, tvg-logo="" no logo
       _attrs = {
         for (final m in (unclosed ? _looseAttr : _attr).allMatches(head))
-          if (_unquoted(m[2]!) case final v when v.isNotEmpty)
-            m[1]!.toLowerCase(): unclosed && v.startsWith('"') ? v.substring(1) : v,
+          if (_unquoted(m[2]!, unclosed: unclosed) case final v when v.isNotEmpty) m[1]!.toLowerCase(): v,
       };
       if (_attrs['user-agent'] case final ua?) _headers.putIfAbsent('User-Agent', () => ua);
     } else if (upper.startsWith('#KODIPROP:')) {
@@ -338,9 +339,10 @@ List<String> m3uGuideUrls(String text) {
   ].take(3).toList();
 }
 
-/// In either quotes or none, as the other attributes; without them it may still have commas.
+/// In either quotes or none, as the other attributes; without them it may still have commas, and
+/// comes right after the "=": after a space it is the next attribute, this one being empty.
 final _guideAttr = RegExp(
-  r'''(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"']+))''',
+  r'''(?:x-tvg-url|url-tvg|tvg-url)\s*=(?:\s*"([^"]+)"|\s*'([^']+)'|([^\s"']+))''',
   caseSensitive: false,
 );
 

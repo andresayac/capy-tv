@@ -197,7 +197,10 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
         ProfileStore.instance.current,
         liveFormat: SettingsScope.of(context).liveFormat,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        if (session.source case final Closable c) c.close(); // no Home to do it as it goes
+        return;
+      }
       session.publish();
       final home = MaterialPageRoute<void>(
         builder: (_) => HomeScreen(playlist: p, source: session.source, account: session.account),

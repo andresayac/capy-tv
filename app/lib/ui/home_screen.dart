@@ -287,6 +287,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return news;
     } finally {
       _refreshing = null;
+      // One that did not take the old one's place is for nobody: without this it would go on
+      // asking a panel that is down for its login
+      if (_incoming case final Closable c when !identical(c, _source)) c.close();
       _incoming = null;
       if (mounted) _updating.value = false;
     }

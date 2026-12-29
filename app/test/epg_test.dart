@@ -451,7 +451,15 @@ http://h/b.ts''')
     for (final plain in ['Film', 'Kids', 'Show', 'News']) {
       expect(title(plain), plain);
     }
-    for (final text in ['Línea 1\nLínea 2', '---', '...', '***', '24', 'Мир']) {
+    for (final text in [
+      'Línea 1\nLínea 2',
+      '---',
+      '...',
+      '***',
+      '24',
+      'Мир',
+      'A long description with a stray \x0b in it',
+    ]) {
       expect(title(base64.encode(utf8.encode(text))), text);
     }
   });

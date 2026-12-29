@@ -56,8 +56,9 @@ export function parseM3u(text: string, each?: (entries: number, share: number) =
       let m: RegExpExecArray | null;
       // Empty values are none: group-title="" is no group, tvg-logo="" no logo
       while ((m = re.exec(head))) {
-        const v = unquoted(m[2]);
-        if (v) attrs[m[1].toLowerCase()] = unclosed && v[0] === '"' ? v.slice(1) : v;
+        let v = unquoted(m[2]);
+        if (unclosed && v[0] === '"') v = v.slice(1).trim();
+        if (v) attrs[m[1].toLowerCase()] = v;
       }
       if (attrs['user-agent'] && !ua) ua = attrs['user-agent'];
     } else if (upper.indexOf('#EXTGRP:') === 0) {
@@ -161,8 +162,9 @@ export function m3uGuideUrls(text: string): string[] {
   const start = text.slice(0, 64 << 10).replace(/^\uFEFF/, '');
   const header = start.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
   if (header.toUpperCase().indexOf('#EXTM3U') !== 0) return [];
-  // In either quotes or none, as the other attributes; without them it may still have commas
-  const m = /(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"']+))/i.exec(header);
+  // In either quotes or none, as the other attributes; without them it may still have commas, and
+  // comes right after the "=": after a space it is the next attribute, this one being empty
+  const m = /(?:x-tvg-url|url-tvg|tvg-url)\s*=(?:\s*"([^"]+)"|\s*'([^']+)'|([^\s"']+))/i.exec(header);
   return m ? (m[1] || m[2] || m[3]).split(/[,\s]+/).filter(Boolean).slice(0, 3) : [];
 }
 
