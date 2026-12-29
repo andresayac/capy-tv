@@ -43,7 +43,8 @@ void main() {
     final s = M3uSource(parseM3u(_list));
     expect((await s.liveCategories()).map((c) => c.name), ['General', 'Sports', 'Other']);
     final live = await s.liveChannels('General');
-    expect(live.single.archiveDays, 7);
+    expect(live.single.hasArchive, isFalse, reason: 'catchup-days="7", but what aired has no address to play');
+    expect(s.catchupUrl(live.single, DateTime(2026), const Duration(hours: 1)), isNull);
     expect(s.liveUrl(live.single), 'http://srv/live/u/p/1.ts');
     expect((await s.movies()).single.name, 'Film (2024)');
     expect(await s.series(), isEmpty);
@@ -270,6 +271,122 @@ void main() {
     expect(m3uGuideUrls('\n#EXTM3U tvg-url="http://e/a.xml"\n'), ['http://e/a.xml']);
     expect(m3uGuideUrls('#EXTM3U url-tvg="http://e/a.xml http://e/b.xml"'), ['http://e/a.xml', 'http://e/b.xml']);
     expect(m3uGuideUrls('#EXTM3U X-TVG-URL="a,b,c,d"'), ['a', 'b', 'c'], reason: 'three at most');
+  });
+
+  test("a guide's address in single quotes, in none, or after an empty one", () {
+    expect(m3uGuideUrls("#EXTM3U x-tvg-url='http://e/a.xml'"), ['http://e/a.xml']);
+    expect(m3uGuideUrls('#EXTM3U url-tvg=http://e/a.xml,http://e/b.xml tvg-shift=1'), [
+      'http://e/a.xml',
+      'http://e/b.xml',
+    ]);
+    expect(m3uGuideUrls('#EXTM3U x-tvg-url="" url-tvg="http://e/a.xml"'), ['http://e/a.xml']);
+    expect(m3uGuideUrls('#EXTM3U x-tvg-url=""'), isEmpty);
+  });
+
+  test('a quote missing, or one too many, loses neither the name nor the group', () {
+    final e = parseM3u(
+      [
+        '#EXTM3U',
+        '#EXTINF:-1 tvg-id="la1.es" tvg-logo="http://l/a.png group-title="Noticias",La 1, HD',
+        'http://s/1.ts',
+        '#EXTINF:-1 tvg-name="Monitor 27" HD" group-title="Screens",Monitor 27" HD',
+        'http://s/2.ts',
+        '#EXTINF:-1 tvg-logo="http://l/a.png,La 3',
+        'http://s/3.ts',
+        '#EXTINF:-1 tvg-name="Uno, dos"',
+        'http://s/4.ts',
+      ].join('\n'),
+    );
+    expect(e.map((x) => x.name), ['La 1, HD', 'Monitor 27" HD', 'La 3', 'Uno, dos']);
+    expect(e.map((x) => x.group).take(2), ['Noticias', 'Screens']);
+    expect(e[0].logo, 'http://l/a.png');
+  });
+
+  test('a value after the bar that is no percent encoding is taken as written, and the list opens', () {
+    for (final (written, read) in [
+      ('https://site/?q=50%', 'https://site/?q=50%'),
+      ('Televisión', 'Televisión'),
+      ('a%F1b', 'a%F1b'),
+      ('a%20b', 'a b'),
+    ]) {
+      final e = parseM3u('#EXTM3U\n#EXTINF:-1,A\nhttp://s/1.ts|User-Agent=$written\n#EXTINF:-1,B\nhttp://s/2.ts');
+      expect(e.map((x) => x.name), ['A', 'B'], reason: written);
+      expect(e.first.userAgent, read);
+    }
+  });
+
+  group('a list read as UTF-8 or Latin-1, line by line', () {
+    Future<List<String>> names(List<int> bytes) async {
+      // Sent in pieces, which cut lines and letters
+      final client = MockClient.streaming(
+        (_, _) async => http.StreamedResponse(
+          Stream.fromIterable([
+            for (var i = 0; i < bytes.length; i += 1000) bytes.sublist(i, (i + 1000).clamp(0, bytes.length)),
+          ]),
+          200,
+        ),
+      );
+      final s = await M3uSource.load('http://lists.example/names.m3u', client: client);
+      return [for (final e in s.entries) e.name];
+    }
+
+    test('a big UTF-8 list stays so wherever its letters fall', () async {
+      // Judged by its first 64 KB once, a letter cut there had the whole list read as Latin-1
+      for (var pad = 0; pad < 2; pad++) {
+        final list = StringBuffer('#EXTM3U ${'x' * pad}\n');
+        for (var i = 0; i < 1500; i++) {
+          list.write('#EXTINF:-1,Первый канал новости\nhttp://s/$i.ts\n');
+        }
+        expect((await names(utf8.encode('$list'))).toSet(), {'Первый канал новости'}, reason: '$pad');
+      }
+    });
+
+    test('one name in Latin-1 garbles no other, and one after an all-ASCII start is read', () async {
+      expect(
+        await names([
+          ...utf8.encode('#EXTM3U\n#EXTINF:-1,Televisión\nhttp://s/1.ts\r\n'),
+          ...latin1.encode('#EXTINF:-1,España\r\nhttp://s/2.ts\n'),
+          ...utf8.encode('#EXTINF:-1,Мир\nhttp://s/3.ts'),
+        ]),
+        ['Televisión', 'España', 'Мир'],
+      );
+      final late = await names([
+        ...ascii.encode('#EXTM3U\n${'#EXTINF:-1,Channel\nhttp://s/1.ts\n' * 2500}'),
+        ...latin1.encode('#EXTINF:-1,España\nhttp://s/x.ts\n'),
+      ]);
+      expect(late.last, 'España');
+    });
+  });
+
+  test('a list as it is loaded shows the same as one made from its entries', () async {
+    const list =
+        '$_list#EXTINF:-1 group-title="XXX",Late\nhttp://srv/live/u/p/20.ts\n'
+        '#EXTINF:-1 group-title="Kids" tvg-id="k",Toons\nhttp://b.example/hls/1\n'
+        '#EXTINF:-1 group-title="Kids" tvg-id="k" tvg-shift="1",Toons +1\nhttp://c.example/hls/1\n';
+    final loaded = await M3uSource.load(
+      'http://lists.example/list.m3u',
+      client: MockClient((_) async => http.Response.bytes(utf8.encode(list), 200)),
+    );
+    final made = M3uSource(parseM3u(list));
+    for (final (adult, kids) in [(false, false), (true, false), (true, true)]) {
+      Future<Object> shown(M3uSource s) async {
+        s
+          ..hideAdult = adult
+          ..kidsOnly = kids;
+        return [
+          for (final c in await s.liveChannels()) (c.id, c.name, c.number, c.epgId, c.categoryId),
+          for (final m in await s.movies()) (m.id, m.name, m.categoryId),
+        ];
+      }
+
+      expect(await shown(loaded), await shown(made));
+      expect(
+        [for (final c in await loaded.liveChannels()) c.name],
+        kids
+            ? ['Toons', 'Toons +1']
+            : ['Channel One, HD', 'Sports 1', 'No group', if (!adult) 'Late', 'Toons', 'Toons +1'],
+      );
+    }
   });
 
   test('stable hashes are the same on every run', () {

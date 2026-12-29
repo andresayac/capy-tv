@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../device.dart';
+import 'epg.dart';
 import 'matching.dart';
 import 'models.dart';
 import 'storage_health.dart';
@@ -80,7 +81,10 @@ class MediaRef {
     number: j['number'] as int?,
     tmdb: j['tmdb'] as String?,
     year: j['year'] as int?,
-    epgId: j['epg'] as String?,
+    epgId: switch ((j['epg'], j['epgShift'])) {
+      (final String id, final int shift) => shiftedEpgId(id, Duration(minutes: shift)),
+      (final id, _) => id as String?,
+    },
   );
 
   final MediaKind kind;
@@ -122,7 +126,9 @@ class MediaRef {
     'number': ?number,
     'tmdb': ?tmdb,
     'year': ?year,
-    'epg': ?epgId,
+    // The guide's own id, which other providers and earlier versions know, its shift apart
+    if (epgId case final id?)
+      if (plainEpgId(id) case (final plain, final shift)) ...{'epg': plain, 'epgShift': ?shift?.inMinutes},
   };
 
   LiveChannel toChannel() => LiveChannel(id: id, name: title, icon: image, url: url);

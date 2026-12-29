@@ -48,12 +48,16 @@ export function parseM3u(text: string, each?: (entries: number, share: number) =
       name = comma < 0 ? undefined : line.slice(comma + 1).trim() || undefined;
       const head = comma < 0 ? line : line.slice(0, comma);
       attrs = {};
-      const re = /([\w-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s,"']+)/g;
+      // With a quote missing, a value never closed ends where the next name=" starts
+      const unclosed = head.split('"').length % 2 === 0;
+      const re = unclosed
+        ? /([\w-]+)\s*=\s*("(?:(?!\s[\w-]+=")[^"])*"?|'[^']*'|[^\s,"']+)/g
+        : /([\w-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s,"']+)/g;
       let m: RegExpExecArray | null;
       // Empty values are none: group-title="" is no group, tvg-logo="" no logo
       while ((m = re.exec(head))) {
         const v = unquoted(m[2]);
-        if (v) attrs[m[1].toLowerCase()] = v;
+        if (v) attrs[m[1].toLowerCase()] = unclosed && v[0] === '"' ? v.slice(1) : v;
       }
       if (attrs['user-agent'] && !ua) ua = attrs['user-agent'];
     } else if (upper.indexOf('#EXTGRP:') === 0) {
@@ -157,8 +161,9 @@ export function m3uGuideUrls(text: string): string[] {
   const start = text.slice(0, 64 << 10).replace(/^\uFEFF/, '');
   const header = start.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
   if (header.toUpperCase().indexOf('#EXTM3U') !== 0) return [];
-  const m = /(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*"([^"]+)"/i.exec(header);
-  return m ? m[1].split(/[,\s]+/).filter(Boolean).slice(0, 3) : [];
+  // In either quotes or none, as the other attributes; without them it may still have commas
+  const m = /(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"']+))/i.exec(header);
+  return m ? (m[1] || m[2] || m[3]).split(/[,\s]+/).filter(Boolean).slice(0, 3) : [];
 }
 
 /** The first guide an M3U playlist declares, if any. */
@@ -166,7 +171,11 @@ export function m3uGuideUrl(text: string): string | undefined {
   return m3uGuideUrls(text)[0];
 }
 
-/** The comma before the name, past quoted values: the quote that opened one closes it ("L'Equipe"). */
+/**
+ * The comma before the name, past quoted values: the quote that opened one closes it ("L'Equipe").
+ * With none there (a quote missing, or one too many) it is the last one right after a quote, where
+ * the values end; or the last of all when a value was left open. -1 when the entry has no name.
+ */
 function firstCommaOutsideQuotes(s: string): number {
   let quote = '';
   for (let i = 0; i < s.length; i++) {
@@ -179,5 +188,7 @@ function firstCommaOutsideQuotes(s: string): number {
       return i;
     }
   }
-  return -1;
+  const last = s.lastIndexOf(quote === "'" ? "'," : '",');
+  if (last >= 0) return last + 1;
+  return quote ? s.lastIndexOf(',') : -1;
 }

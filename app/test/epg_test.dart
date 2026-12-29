@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:iptv_player/data/combined.dart';
 import 'package:iptv_player/data/epg.dart';
+import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/m3u.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/playlists.dart';
@@ -210,6 +212,42 @@ void main() {
       expect((await load(maxAge: Duration.zero)).nowOn('News.TV', _now)!.title, 'Noticias');
     });
 
+    String big(int channels, String title) => [
+      '<tv>',
+      for (var i = 0; i < channels; i++)
+        '<programme start="20261105140000 +0000" stop="20261105160000 +0000" channel="c$i"><title>$title</title></programme>',
+      '</tv>',
+    ].join();
+
+    test('a guide that became much smaller is taken once asked for, or once the copy is a day old', () async {
+      Future<String?> on({Duration maxAge = const Duration(hours: 6)}) async =>
+          (await load(maxAge: maxAge)).nowOn('c1', _now)?.title;
+      answer = big(100, 'Before');
+      await load();
+      answer = big(20, 'Now');
+      makeOld(const Duration(hours: 8));
+      expect(await on(), 'Before');
+      await backgroundRefreshes();
+      expect(await on(), 'Before', reason: 'over a copy still recent it may be one half made');
+      await backgroundRefreshes();
+      expect(await on(maxAge: Duration.zero), 'Now', reason: 'Update list');
+
+      cache.writeAsStringSync(big(100, 'Before'));
+      makeOld(const Duration(days: 2));
+      expect(await on(), 'Now');
+      expect(await on(), 'Now', reason: 'and kept');
+    });
+
+    test('the same guide now sent packed is no smaller one', () async {
+      answer = big(100, 'Before');
+      await load();
+      makeOld(const Duration(hours: 8));
+      final packed = MockClient((_) async => http.Response.bytes(gzip.encode(utf8.encode(big(100, 'Now'))), 200));
+      await loadXmltv(Uri.parse('http://epg.example/guide.xml'), cache: cache, client: packed, now: _now);
+      await backgroundRefreshes();
+      expect((await load()).nowOn('c1', _now)!.title, 'Now');
+    });
+
     test('one cut short is shown with no other, but never kept, nor in place of a whole one', () async {
       final cut = _xml.substring(0, _xml.indexOf('<programme start="20261105160000'));
       answer = cut;
@@ -271,6 +309,22 @@ void main() {
       expect(g.nowOn('News.TV', _now), isNull, reason: 'it ended two hours earlier');
     });
 
+    test("a channel's names are made alike where the guide is read, not where its list is", () async {
+      var read = 0;
+      final channels = GuideChannels(
+        ids: ['Canal Uno'],
+        names: {
+          'Canal Uno': ['Canal Uno'].map((id) {
+            read++;
+            return id;
+          }),
+        },
+      );
+      expect(read, 0);
+      expect((await parseXmltv(Stream.value(guide), now: _now, channels: channels)).has('Canal Uno'), isTrue);
+      expect(read, 1);
+    });
+
     test('with little memory the past is kept only for the channels with catch-up', () async {
       final short = await read(GuideChannels(ids: ['News.TV']), shortPast: const Duration(hours: 2));
       expect([for (final e in short.forChannel('News.TV')) e.title], ['News']);
@@ -279,6 +333,68 @@ void main() {
         shortPast: const Duration(hours: 2),
       );
       expect([for (final e in archive.forChannel('News.TV')) e.title], ['Yesterday', 'News']);
+    });
+  });
+
+  group('of channels that share a guide id, a tvg-shift moves only its own', () {
+    Future<Map<String, (DateTime, String?)>> read(String list, {String guideId = 'ITV1.uk', int? part}) async {
+      final dir = Directory.systemTemp.createTempSync('epg');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      const url = 'http://epg.example/g.xml';
+      final at = DateTime.now().toUtc();
+      final start = DateTime.utc(at.year, at.month, at.day, at.hour);
+      String t(DateTime d) => '${d.toIso8601String().replaceAll(RegExp('[-:T]'), '').substring(0, 14)} +0000';
+      File('${dir.path}/epg-${stableHash(url)}.xml').writeAsStringSync(
+        '<tv><channel id="$guideId"><display-name>ITV1</display-name><icon src="http://x/i.png"/></channel>'
+        '<programme channel="$guideId" start="${t(start)}" stop="${t(start.add(const Duration(hours: 1)))}">'
+        '<title>News</title></programme></tv>',
+      );
+      final s = M3uSource(parseM3u(list), guideUrls: [url], cacheDir: dir);
+      final ContentSource source = part == null
+          ? s
+          : CombinedSource([for (var i = 0; i < part; i++) null, (name: 'Mine', source: s)]);
+      final g = await source.guide();
+      return {
+        for (final c in await source.liveChannels())
+          c.name: (
+            DateTime.utc(2026).add(g.forChannel(c.epgId).single.start.toUtc().difference(start)),
+            g.iconOf(c.epgId),
+          ),
+      };
+    }
+
+    String twins(String id, [String own = '']) =>
+        '#EXTM3U\n#EXTINF:-1 tvg-id="$id"$own,ITV1\nhttp://s/1.ts\n'
+        '#EXTINF:-1 tvg-id="$id" tvg-shift="1",ITV1 +1\nhttp://s/2.ts\n';
+    final on = (DateTime.utc(2026), 'http://x/i.png'), later = (DateTime.utc(2026, 1, 1, 1), 'http://x/i.png');
+
+    test('"ITV1" keeps its times beside "ITV1 +1"', () async {
+      expect(await read(twins('itv1.uk')), {'ITV1': on, 'ITV1 +1': later});
+    });
+
+    test('found by the name the guide gives it, too', () async {
+      expect(await read(twins('itv1.uk'), guideId: 'other'), {'ITV1': on, 'ITV1 +1': later});
+    });
+
+    test('and with ids that are only numbers in a combined list', () async {
+      expect(await read(twins('101'), guideId: '101', part: 2), {'ITV1': on, 'ITV1 +1': later});
+      expect(partEpgId(1, '101~+60'), '1~101~+60');
+      expect(partEpgId(1, '0~101'), '0~101');
+    });
+
+    test('one they all share needs no id of its own', () async {
+      final s = M3uSource(parseM3u(twins('itv1.uk', ' tvg-shift="1"')));
+      expect([for (final c in await s.liveChannels()) c.epgId], ['itv1.uk', 'itv1.uk']);
+      expect(await read(twins('itv1.uk', ' tvg-shift="1"')), {'ITV1': later, 'ITV1 +1': later});
+    });
+
+    test("saved, it is the guide's id with the shift apart, as other versions read it", () async {
+      final s = M3uSource(parseM3u(twins('itv1.uk')));
+      final [plain, shifted] = [for (final c in await s.liveChannels()) MediaRef.channel(c)];
+      expect(plain.toJson(), allOf(containsPair('epg', 'itv1.uk'), isNot(contains('epgShift'))));
+      expect(shifted.toJson(), allOf(containsPair('epg', 'itv1.uk'), containsPair('epgShift', 60)));
+      expect(MediaRef.fromJson(shifted.toJson()).epgId, shifted.epgId);
+      expect(MediaRef.fromJson(plain.toJson()).epgId, 'itv1.uk');
     });
   });
 

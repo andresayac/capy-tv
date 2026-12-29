@@ -16,23 +16,34 @@ import 'source.dart';
 /// TV guide parsed from XMLTV: programmes per channel id, sorted by start time.
 /// A channel's guide id in a combined list's provider [part]: one that is only a number is that
 /// provider's own, and is told apart from another's ("1~101"); one in words is shared.
-String? partEpgId(int part, String? id) =>
-    id == null || !RegExp(r'^\s*\d+\s*$').hasMatch(id) ? id : '$part~${id.trim()}';
+String? partEpgId(int part, String? id) => id == null || !_onlyNumber.hasMatch(id) ? id : '$part~${id.trim()}';
+
+final _onlyNumber = RegExp(r'^\s*\d+(~[+-]\d+)?\s*$'); // with its shift or without ([shiftedEpgId])
+
+/// The guide id of a channel whose times are moved by [shift] while another's of the same [id] are
+/// not, or by as much ("ITV1" and "ITV1 +1" both say itv1.uk): "itv1.uk~+60", in minutes.
+String shiftedEpgId(String id, Duration shift) => '${id.trim()}~${shift.isNegative ? '' : '+'}${shift.inMinutes}';
+
+/// [id] as the guide has it, and the shift [shiftedEpgId] put in it, if any.
+(String, Duration?) plainEpgId(String id) => switch (_withShift.firstMatch(id)) {
+  final m? => (m[1]!, Duration(minutes: int.parse(m[2]!))),
+  null => (id, null),
+};
+
+final _withShift = RegExp(r'^(.+)~([+-]\d{1,4})$');
 
 /// The channels of a playlist, as its guide is read: only their programmes are kept (a guide carries
 /// thousands of channels a list may not have, which a TV stick has no memory for); one whose id the
 /// guide does not have is matched by name with the guide's own names for its channels; and a
 /// channel's times may be moved ([shifts], M3U's tvg-shift, by the guide id the playlist uses).
+/// It is made on the UI's thread, as Home fills in, and read where the guide is: what takes a while
+/// (the names of tens of thousands of channels made alike) waits until it is asked for, there.
 class GuideChannels {
-  GuideChannels({
-    required Iterable<String> ids,
-    Map<String, Iterable<String>> names = const {},
-    Map<String, Duration> shifts = const {},
-    Iterable<String> archive = const [],
-  }) : ids = {for (final id in ids) EpgGuide._key(id)},
-       names = _byName(names),
-       shifts = {for (final MapEntry(:key, :value) in shifts.entries) EpgGuide._key(key): value},
-       archive = {for (final id in archive) EpgGuide._key(id)};
+  GuideChannels({required this._ids, this._names = const {}, this._shifts = const {}, this._archive = const []});
+
+  final Iterable<String> _ids, _archive;
+  final Map<String, Iterable<String>> _names;
+  final Map<String, Duration> _shifts;
 
   /// Names alike once made as [guideName] makes them ("ESPN HD", "ESPN") go together.
   static Map<String, Set<String>> _byName(Map<String, Iterable<String>> names) {
@@ -45,16 +56,27 @@ class GuideChannels {
   }
 
   /// The guide ids the playlist's channels go by.
-  final Set<String> ids;
+  late final Set<String> ids = {for (final id in _ids) EpgGuide._key(id)};
+
+  /// Those of them that carry a shift (see [shiftedEpgId]), by the id the guide has for them.
+  late final Map<String, List<String>> shifted = () {
+    final out = <String, List<String>>{};
+    for (final id in ids) {
+      if (plainEpgId(id) case (final plain, _?)) (out[plain] ??= []).add(id);
+    }
+    return out;
+  }();
 
   /// Channels by their name as [guideName] makes it: the guide ids they go by.
-  final Map<String, Set<String>> names;
+  late final Map<String, Set<String>> names = _byName(_names);
 
   /// How far each channel's times are moved, by its guide id.
-  final Map<String, Duration> shifts;
+  late final Map<String, Duration> shifts = {
+    for (final MapEntry(:key, :value) in _shifts.entries) EpgGuide._key(key): value,
+  };
 
   /// The channels with catch-up: their past is worth its memory.
-  final Set<String> archive;
+  late final Set<String> archive = {for (final id in _archive) EpgGuide._key(id)};
 }
 
 /// A channel's name as a guide's name for it is matched: in lowercase, without accents, marks of
@@ -339,16 +361,20 @@ class _XmltvScanner {
     }
   }
 
-  /// The playlist's ids a programme of the guide's channel [key] is kept under: its own, when the
-  /// playlist has it (or none is given), and those matched to it by name.
+  /// The playlist's ids that are the guide's channel [key]: its own, when the playlist has it, and
+  /// that same one with a shift.
+  List<String> _ownOf(String key, GuideChannels c) => [if (c.ids.contains(key)) key, ...?c.shifted[key]];
+
+  /// The playlist's ids a programme of the guide's channel [key] is kept under: its own (or [key],
+  /// when no channels are given), and those matched to it by name.
   List<String> _keysOf(String key) {
     final c = channels;
     if (c == null) return [key];
-    final own = c.ids.contains(key);
-    if (own) _direct.add(key);
+    final own = _ownOf(key, c);
+    _direct.addAll(own);
     final named = _alias[key];
     return [
-      if (own) key,
+      ...own,
       if (named != null)
         for (final k in named)
           if (!_direct.contains(k)) k,
@@ -363,11 +389,15 @@ class _XmltvScanner {
     if (id == null) return;
     final key = EpgGuide._key(id);
     final c = channels;
-    final targets = <String>[if (c == null || c.ids.contains(key)) key];
+    final targets = c == null ? [key] : _ownOf(key, c);
     if (c != null) {
-      if (c.ids.contains(key)) _direct.add(key);
+      _direct.addAll(targets);
       for (final name in _texts(body, 'display-name')) {
-        for (final k in c.names[guideName(name)] ?? const <String>{}) {
+        final alike = c.names[guideName(name)] ?? const <String>{};
+        // One found by its name brings those that are it with a shift
+        for (final k in {
+          for (final k in alike) ...[k, ...?c.shifted[k]],
+        }) {
           // Only for a channel the guide has no id for, and from the first guide channel so named
           if (k == key || c.ids.contains(k) && _direct.contains(k) || !_matched.add(k)) continue;
           (_alias[key] ??= {}).add(k);
@@ -475,12 +505,19 @@ String _withoutComments(String s) => s.contains('<!--') ? s.replaceAll(_comment,
 
 /// Reads a cached guide as text, transparently un-gzipping .xml.gz files (magic bytes 1f 8b).
 Stream<String> _readGuide(File file) {
-  final raf = file.openSync();
-  final head = raf.readSync(2);
-  raf.closeSync();
   Stream<List<int>> bytes = file.openRead();
-  if (head.length == 2 && head[0] == 0x1f && head[1] == 0x8b) bytes = bytes.transform(gzip.decoder);
+  if (_gzipped(file)) bytes = bytes.transform(gzip.decoder);
   return _decode(bytes);
+}
+
+bool _gzipped(File file) {
+  final raf = file.openSync();
+  try {
+    final head = raf.readSync(2);
+    return head.length == 2 && head[0] == 0x1f && head[1] == 0x8b;
+  } finally {
+    raf.closeSync();
+  }
 }
 
 /// UTF-8, or Latin-1 for a guide whose declaration says so (encoding="ISO-8859-1"): read as UTF-8
@@ -531,7 +568,8 @@ Future<EpgGuide> loadXmltv(
     if (!guide.isEmpty) {
       refreshInBackground(
         cache,
-        (part, giveWay) async => await _downloadGuide(url, cache, part, client, giveWay, now, reading) != null,
+        (part, giveWay) async =>
+            await _downloadGuide(url, cache, part, client, giveWay, now, reading, recent: true) != null,
       );
       return guide;
     }
@@ -603,9 +641,11 @@ Future<EpgGuide> _parseGuide(File file, DateTime? now, _Reading reading) async {
 
 /// The guide at [url], downloaded into [part]: null when it fails or is no guide to keep instead of
 /// [cache]'s. A web page, an empty answer or a guide with no programmes sent with a 200 (a panel
-/// rebuilding its guide), much less than there was, or one cut short (no `</tv>`, a download that
-/// broke off with no length to tell) while there is a copy, is none: the copy there is stays, its
-/// date untouched, so the next load tries again.
+/// rebuilding its guide), or one cut short (no `</tv>`, a download that broke off with no length to
+/// tell) while there is a copy, is none: the copy there is stays, its date untouched, so the next
+/// load tries again. With a [recent] copy, neither is one with much less than there was; an older
+/// copy, or one the user asks to update, gives way to any whole guide, as the provider's may well
+/// have become smaller, and the copy would end up with nothing on now.
 Future<EpgGuide?> _downloadGuide(
   Uri url,
   File cache,
@@ -613,8 +653,9 @@ Future<EpgGuide?> _downloadGuide(
   http.Client? client,
   Future<void> giveWay,
   DateTime? now,
-  _Reading reading,
-) async {
+  _Reading reading, {
+  bool recent = false,
+}) async {
   final c = client ?? providerClient();
   try {
     // Each piece may take a minute, not the whole: a guide stalled half way gives up
@@ -629,7 +670,13 @@ Future<EpgGuide?> _downloadGuide(
   } finally {
     if (client == null) c.close();
   }
-  if (cache.existsSync() && part.lengthSync() < cache.lengthSync() ~/ 2) return null;
+  // Sizes tell nothing between a packed guide and one that is not
+  if (recent &&
+      cache.existsSync() &&
+      part.lengthSync() < cache.lengthSync() ~/ 2 &&
+      _gzipped(part) == _gzipped(cache)) {
+    return null;
+  }
   final guide = await _parseGuide(part, now, reading);
   if (guide.isEmpty || !guide.complete && cache.existsSync()) return null;
   return guide;

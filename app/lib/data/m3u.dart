@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
@@ -67,6 +67,10 @@ String _pathOf(String url) {
 /// name="value", name='value' or name=value.
 final _attr = RegExp(r'''([\w-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s,"']+)''');
 
+/// The same where a quote is missing: a value never closed ends where the next name=" starts,
+/// rather than taking that one's opening quote for its end.
+final _looseAttr = RegExp(r'''([\w-]+)\s*=\s*("(?:(?!\s[\w-]+=")[^"])*"?|'[^']*'|[^\s,"']+)''');
+
 /// #EXTVLCOPT:http-user-agent= and the like, and the header each one is.
 final _vlcHeader = RegExp(r'^#EXTVLCOPT:http-(user-agent|referrer|referer|origin|cookie)=(.*)$', caseSensitive: false);
 const _headerNames = {
@@ -80,6 +84,18 @@ const _headerNames = {
 String _unquoted(String v) {
   v = v.trim();
   return v.length >= 2 && (v[0] == '"' || v[0] == "'") && v[v.length - 1] == v[0] ? v.substring(1, v.length - 1) : v;
+}
+
+/// [v] decoded ("http%3A%2F%2Fx"), or as it is written when that is no percent encoding ("50%", "ó"):
+/// one bad entry must not take the whole list with it.
+String _decoded(String v) {
+  try {
+    return Uri.decodeComponent(v);
+  } on ArgumentError {
+    return v;
+  } on FormatException {
+    return v; // bytes that are no UTF-8
+  }
 }
 
 /// Whether [url] is a stream's: one of the ways streams come, or one with no scheme (relative to the
@@ -178,10 +194,12 @@ class M3uReader {
       final title = comma < 0 ? '' : line.substring(comma + 1).trim();
       _name = title.isEmpty ? null : title;
       final head = comma < 0 ? line : line.substring(0, comma);
+      final unclosed = '"'.allMatches(head).length.isOdd;
       // Empty values are none: group-title="" is no group, tvg-logo="" no logo
       _attrs = {
-        for (final m in _attr.allMatches(head))
-          if (_unquoted(m[2]!) case final v when v.isNotEmpty) m[1]!.toLowerCase(): v,
+        for (final m in (unclosed ? _looseAttr : _attr).allMatches(head))
+          if (_unquoted(m[2]!) case final v when v.isNotEmpty)
+            m[1]!.toLowerCase(): unclosed && v.startsWith('"') ? v.substring(1) : v,
       };
       if (_attrs['user-agent'] case final ua?) _headers.putIfAbsent('User-Agent', () => ua);
     } else if (upper.startsWith('#KODIPROP:')) {
@@ -217,7 +235,7 @@ class M3uReader {
           final eq = pair.indexOf('=');
           if (eq <= 0) continue;
           final key = pair.substring(0, eq).trim();
-          _headers[_headerNames[key.toLowerCase()] ?? key] = Uri.decodeComponent(pair.substring(eq + 1).trim());
+          _headers[_headerNames[key.toLowerCase()] ?? key] = _decoded(pair.substring(eq + 1).trim());
         }
       }
       if (_group != null) _attrs.putIfAbsent('group-title', () => _group!);
@@ -261,7 +279,9 @@ class M3uReader {
 }
 
 /// The comma before the name, past quoted values: the quote that opened one closes it, so the
-/// apostrophe of tvg-name="L'Equipe" is no quote.
+/// apostrophe of tvg-name="L'Equipe" is no quote. With none there (a quote missing, or one too many)
+/// it is the last one right after a quote, where the values end; or the last of all when a value was
+/// left open. -1 when the entry has no name.
 int _firstCommaOutsideQuotes(String s) {
   String? quote;
   for (var i = 0; i < s.length; i++) {
@@ -276,7 +296,9 @@ int _firstCommaOutsideQuotes(String s) {
       return i;
     }
   }
-  return -1;
+  final last = s.lastIndexOf(quote == "'" ? "'," : '",');
+  if (last >= 0) return last + 1;
+  return quote == null ? -1 : s.lastIndexOf(',');
 }
 
 /// Counts the entries of a playlist as its bytes go by: lines that are neither blank nor a #
@@ -311,15 +333,127 @@ List<String> m3uGuideUrls(String text) {
   if (!header.toUpperCase().startsWith('#EXTM3U')) return const [];
   final m = _guideAttr.firstMatch(header);
   return [
-    for (final u in (m?[1] ?? '').split(RegExp(r'[,\s]+')))
+    for (final u in (m?[1] ?? m?[2] ?? m?[3] ?? '').split(RegExp(r'[,\s]+')))
       if (u.isNotEmpty) u,
   ].take(3).toList();
 }
 
-final _guideAttr = RegExp(r'(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*"([^"]+)"', caseSensitive: false);
+/// In either quotes or none, as the other attributes; without them it may still have commas.
+final _guideAttr = RegExp(
+  r'''(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"']+))''',
+  caseSensitive: false,
+);
 
 /// The first guide an M3U playlist declares, if any (see [m3uGuideUrls]).
 String? m3uGuideUrl(String text) => m3uGuideUrls(text).firstOrNull;
+
+/// A playlist's bytes as its lines, each read as UTF-8 or, when it is not, as Latin-1 ("Espa\xf1a"
+/// would read "Espa�a"). Each on its own: lists are put together from several, and one name in
+/// Latin-1, or damaged, must not have every other read as such.
+class _Lines {
+  _Lines(this._each);
+
+  final void Function(String line) _each;
+  final _started = BytesBuilder(); // a line whose end is still to come
+
+  void add(List<int> piece) {
+    const newline = 0x0a, carriageReturn = 0x0d;
+    final bytes = piece is Uint8List ? piece : Uint8List.fromList(piece);
+    var from = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      if (bytes[i] != newline && bytes[i] != carriageReturn) continue;
+      final end = Uint8List.sublistView(bytes, from, i);
+      from = i + 1;
+      if (_started.isEmpty) {
+        if (end.isNotEmpty) _each(_text(end));
+      } else {
+        _started.add(end);
+        _each(_text(_started.takeBytes()));
+      }
+    }
+    _started.add(Uint8List.sublistView(bytes, from));
+  }
+
+  /// The last line, which may have no end of line.
+  void close() {
+    if (_started.isNotEmpty) _each(_text(_started.takeBytes()));
+  }
+
+  static String _text(Uint8List line) {
+    try {
+      return utf8.decode(line);
+    } on FormatException {
+      return latin1.decode(line);
+    }
+  }
+}
+
+/// What the lists shown and the guide need to know of each entry: worked out once, with the list
+/// as it is read, off the UI's thread. A big list is hundreds of thousands of patterns to try.
+class _Facts {
+  _Facts._(this.ids, this.movie, this.adult, this.kids, this.guideIds);
+
+  factory _Facts.of(List<M3uEntry> entries) {
+    final adultGroups = <String, bool>{}, kidsGroups = <String, bool>{}; // a few hundred, for all of them
+    return _Facts._(
+      _idsOf(entries),
+      [for (final e in entries) e.isMovie],
+      // An M3U says nothing about age: its group, its names and an adult="1" are all there is
+      [
+        for (final e in entries)
+          (adultGroups[e.group] ??= isAdultCategory(e.group)) ||
+              isAdultTitle(e.name) ||
+              isAdultTitle(e.attrs['tvg-name'] ?? '') ||
+              e.attrs['adult'] == '1',
+      ],
+      [for (final e in entries) kidsGroups[e.group] ??= isKidsCategory(e.group)],
+      _guideIdsOf(entries),
+    );
+  }
+
+  /// Each address's id: of two addresses with the same one (two servers' /hls/news/1), the first
+  /// keeps it, so what was saved by it stays, and the next go by their address, hashed.
+  final Map<String, String> ids;
+
+  /// By the entry's place in the list: on demand, for adults, in a group for children.
+  final List<bool> movie, adult, kids;
+
+  /// By the entry's place in the list: the guide id it goes by.
+  final List<String> guideIds;
+
+  static Map<String, String> _idsOf(List<M3uEntry> entries) {
+    final ids = <String, String>{}, taken = <String>{};
+    for (final e in entries) {
+      if (ids.containsKey(e.url)) continue;
+      var id = m3uId(e.url);
+      if (!taken.add(id)) {
+        id = m3uHash(e.url);
+        taken.add(id);
+      }
+      ids[e.url] = id;
+    }
+    return ids;
+  }
+
+  /// Its tvg-id; with none, its name, by which the guide's own names for its channels are matched
+  /// (see [GuideChannels]). Where channels share an id but not their tvg-shift ("ITV1" and
+  /// "ITV1 +1"), those with one have an id of their own (see [shiftedEpgId]): the guide is kept by
+  /// id, and one's times would be the other's too.
+  static List<String> _guideIdsOf(List<M3uEntry> entries) {
+    final ids = [for (final e in entries) e.attrs['tvg-id'] ?? e.attrs['tvg-name'] ?? e.name];
+    final shifts = [for (final e in entries) parseTvgShift(e.attrs['tvg-shift'])];
+    if (shifts.nonNulls.isEmpty) return ids;
+    String same(String id) => id.trim().toLowerCase(); // as the guide compares them
+    final first = <String, Duration?>{}, differ = <String>{};
+    for (final (i, id) in ids.indexed) {
+      if (first.putIfAbsent(same(id), () => shifts[i]) != shifts[i]) differ.add(same(id));
+    }
+    return [
+      for (final (i, id) in ids.indexed)
+        if (shifts[i] case final shift? when differ.contains(same(id))) shiftedEpgId(id, shift) else id,
+    ];
+  }
+}
 
 /// Source backed by an M3U playlist: live channels and movies grouped by group-title.
 class M3uSource implements ContentSource, KidsFilter, Closable {
@@ -328,6 +462,10 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
   final List<M3uEntry> entries;
   final List<String> guideUrls;
   final Directory? cacheDir;
+
+  /// Worked out as the list was read, or here when it is first needed.
+  _Facts? _known;
+  _Facts get _facts => _known ??= _Facts.of(entries);
 
   /// How far its guide's times are moved, as the user set it for the playlist (Playlist.guideShift),
   /// besides each channel's tvg-shift.
@@ -580,9 +718,8 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
     final port = import.port(); // only the port goes to the isolate: [import] reaches the screens
     final tell = port.sendPort;
     try {
-      final (entries, guide, stream) = await runOffThread(() async {
+      final (entries, facts, guide, stream) = await runOffThread(() async {
         final reader = M3uReader(list: url);
-        final decoder = await _decoderFor(path);
         var sofar = 0, told = 0;
         // Counted as they are on disk, packed or not, as [length] is
         var bytes = File(path).openRead().map((chunk) {
@@ -590,17 +727,18 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
           return chunk;
         });
         if (_gzipped(path)) bytes = bytes.transform(gzip.decoder);
-        final lines = bytes.transform(decoder).transform(const LineSplitter());
-        await for (final line in lines) {
-          reader.add(line);
+        final lines = _Lines(reader.add);
+        await for (final chunk in bytes) {
+          lines.add(chunk);
           if (reader.entries.length >= told + 1024 && length > 0) {
             told = reader.entries.length;
             tell.send((told, sofar / length));
           }
         }
-        return (reader.entries, reader.guideUrls, reader.isStream);
+        lines.close();
+        return (reader.entries, _Facts.of(reader.entries), reader.guideUrls, reader.isStream);
       });
-      return _sourceOf(entries, guide, stream, url);
+      return _sourceOf(entries, guide, stream, url, facts);
     } finally {
       port.close();
     }
@@ -613,37 +751,29 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
     final result = await runOffThread<Map<String, Object?>>(() {
       // A browser has no gzip of dart:io: there a .gz needs the server to say it is one
       final plain = _isGzip(bytes) && !isWeb ? gzip.decode(bytes) : bytes;
-      final text = _isUtf8(plain.take(64 << 10).toList())
-          ? utf8.decode(plain, allowMalformed: true)
-          : latin1.decode(plain);
       final reader = M3uReader(list: url);
-      const LineSplitter().convert(text).forEach(reader.add);
-      return {'entries': reader.entries, 'guide': m3uGuideUrls(text), 'stream': reader.isStream};
+      _Lines(reader.add)
+        ..add(plain)
+        ..close();
+      return {
+        'entries': reader.entries,
+        'facts': _Facts.of(reader.entries),
+        'guide': reader.guideUrls,
+        'stream': reader.isStream,
+      };
     });
     final entries = (result['entries'] as List).cast<M3uEntry>();
     final guide = (result['guide'] as List).cast<String>();
-    return _sourceOf(entries, guide, result['stream'] == true, url);
+    return _sourceOf(entries, guide, result['stream'] == true, url, result['facts'] as _Facts);
   }
 
   /// The list read, or null when there is nothing in it. One channel's HLS address given as the
   /// list is that channel, named after its server: its lines are its qualities or pieces.
-  static M3uSource? _sourceOf(List<M3uEntry> entries, List<String> guide, bool stream, String url) {
-    if (entries.isNotEmpty) return M3uSource(entries, guideUrls: guide);
+  static M3uSource? _sourceOf(List<M3uEntry> entries, List<String> guide, bool stream, String url, [_Facts? facts]) {
+    if (entries.isNotEmpty) return M3uSource(entries, guideUrls: guide).._known = facts;
     if (!stream) return null;
     final host = Uri.tryParse(url)?.host ?? '';
     return M3uSource([M3uEntry(name: host.isEmpty ? url : host, url: url)]);
-  }
-
-  /// UTF-8, or Latin-1 for a playlist whose start is no UTF-8 ("Espa\xf1a" would read "Espaï¿½a").
-  static Future<Converter<List<int>, String>> _decoderFor(String path) async {
-    final head = <int>[];
-    await for (final chunk in _bytes(path)) {
-      head.addAll(chunk);
-      if (head.length >= 64 << 10) break;
-    }
-    return _isUtf8(head.length > 64 << 10 ? head.sublist(0, 64 << 10) : head)
-        ? const Utf8Decoder(allowMalformed: true)
-        : const Latin1Decoder();
   }
 
   /// The playlist in [path] as text bytes: a .gz sent with no Content-Encoding (so the HTTP client
@@ -663,16 +793,6 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
   }
 
   static bool _isGzip(List<int> head) => head.length >= 2 && head[0] == 0x1f && head[1] == 0x8b;
-
-  /// Whether [head], the start of a text, is UTF-8: its last bytes may cut a letter short.
-  static bool _isUtf8(List<int> head) {
-    try {
-      utf8.decode(head.length > 3 ? head.sublist(0, head.length - 3) : head);
-      return true;
-    } on FormatException {
-      return false;
-    }
-  }
 
   @override
   bool get hideAdult => _hideAdult;
@@ -714,41 +834,32 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
     final live = <LiveChannel>[], movies = <Movie>[];
     final liveIn = <String, List<LiveChannel>>{}, moviesIn = <String, List<Movie>>{};
     var place = 0;
-    for (final e in entries) {
-      if (e.isMovie) continue;
-      place++;
-      if (!_shown(e)) continue;
+    for (final (i, e) in entries.indexed) {
+      final movie = _facts.movie[i];
+      if (!movie) place++;
+      if (kidsOnly && !_facts.kids[i] || hideAdult && _facts.adult[i]) continue;
+      if (movie) {
+        final m = Movie(id: _ids[e.url]!, name: e.name, poster: e.logo, categoryId: e.group, url: e.url);
+        movies.add(m);
+        (moviesIn[e.group] ??= []).add(m);
+        continue;
+      }
       final c = LiveChannel(
         id: _ids[e.url]!,
         name: e.name,
         number: int.tryParse(e.attrs['tvg-chno']?.trim() ?? '') ?? place,
         icon: e.logo,
-        epgId: _epgIdOf(e),
+        epgId: _facts.guideIds[i],
         categoryId: e.group,
-        archiveDays: int.tryParse(e.attrs['catchup-days'] ?? e.attrs['tvg-rec'] ?? '') ?? 0,
+        // No archiveDays, though the list says catchup-days or tvg-rec: with no address for what
+        // aired ([catchupUrl]) it would be offered and not play
         url: e.url,
       );
       live.add(c);
       (liveIn[e.group] ??= []).add(c);
     }
-    for (final e in _movies) {
-      final m = Movie(id: _ids[e.url]!, name: e.name, poster: e.logo, categoryId: e.group, url: e.url);
-      movies.add(m);
-      (moviesIn[e.group] ??= []).add(m);
-    }
     return (live: live, liveIn: liveIn, movies: movies, moviesIn: moviesIn);
   }();
-
-  // An M3U says nothing about age: its group, its names and an adult="1" are all there is
-  bool _shown(M3uEntry e) =>
-      (!kidsOnly || isKidsCategory(e.group)) &&
-      (!hideAdult ||
-          !(isAdultCategory(e.group) ||
-              isAdultTitle(e.name) ||
-              isAdultTitle(e.attrs['tvg-name'] ?? '') ||
-              e.attrs['adult'] == '1'));
-
-  Iterable<M3uEntry> get _movies => entries.where((e) => e.isMovie && _shown(e));
 
   @override
   Future<List<Category>> liveCategories() async => [for (final g in _shownLists.liveIn.keys) Category(id: g, name: g)];
@@ -804,27 +915,22 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
     return guides.isEmpty ? EpgGuide.empty : EpgGuide.merge(guides);
   }
 
-  /// The guide id [e] goes by: its tvg-id; with none, its name, by which the guide's own names for
-  /// its channels are matched (see [GuideChannels]).
-  static String _epgIdOf(M3uEntry e) => e.attrs['tvg-id'] ?? e.attrs['tvg-name'] ?? e.name;
-
   /// What its guides are read for: its channels, all of them (also those a profile hides: the guide
   /// is the playlist's), by the guide id, the names and the tvg-shift of each.
   GuideChannels _guideChannels() {
-    final ids = <String>[], archive = <String>[];
+    final ids = <String>[];
     final names = <String, List<String>>{};
     final shifts = <String, Duration>{};
-    for (final e in entries) {
-      if (e.isMovie) continue;
-      final id = _epgIdOf(e);
+    for (final (i, e) in entries.indexed) {
+      if (_facts.movie[i]) continue;
+      final id = _facts.guideIds[i];
       ids.add(id);
       for (final n in {e.name, ?e.attrs['tvg-name']}) {
         (names[n] ??= []).add(id);
       }
       if (parseTvgShift(e.attrs['tvg-shift']) case final shift?) shifts[id] = shift;
-      if ((int.tryParse(e.attrs['catchup-days'] ?? e.attrs['tvg-rec'] ?? '') ?? 0) > 0) archive.add(id);
     }
-    return GuideChannels(ids: ids, names: names, shifts: shifts, archive: archive);
+    return GuideChannels(ids: ids, names: names, shifts: shifts);
   }
 
   @override
@@ -845,22 +951,8 @@ class M3uSource implements ContentSource, KidsFilter, Closable {
     throw const SourceException(SourceError.notFound);
   }
 
-  /// Each entry's id, worked out once for the list: of two addresses with the same id (two
-  /// servers' /hls/news/1), the first keeps it, so what was saved by it stays, and the next go by
-  /// their address, hashed.
-  late final Map<String, String> _ids = () {
-    final ids = <String, String>{}, taken = <String>{};
-    for (final e in entries) {
-      if (ids.containsKey(e.url)) continue;
-      var id = m3uId(e.url);
-      if (!taken.add(id)) {
-        id = m3uHash(e.url);
-        taken.add(id);
-      }
-      ids[e.url] = id;
-    }
-    return ids;
-  }();
+  /// Each entry's id, by its address (see [_Facts.ids]).
+  Map<String, String> get _ids => _facts.ids;
 
   late final _byId = () {
     final out = <String, String>{};
