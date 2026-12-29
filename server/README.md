@@ -308,8 +308,9 @@ server could serve a changed page, and get the key and what is typed on it, the 
 password included. Use a server you trust, such as your own. For the same reason, the TV asks on its
 screen, and for the parental PIN when there is one, before it sends a backup (every playlist's
 password is in it), restores one or signs in to an account from the phone. Only the TV's own remote
-answers, not the phone's, and after 45 seconds the answer is no. None of this is so for the devices
-that serve the page themselves.
+answers, not the phone's, and after 45 seconds the answer is no. The phone is still a remote, though:
+whoever has the key can press keys and type in the TV's own screens, its sync account's too, in plain
+sight of whoever is watching. None of this is so for the devices that serve the page themselves.
 
 The bridge needs no account: knowing a room's id is what lets a phone in, so ids are 128 random bits and
 never logged. Rooms live in memory only, and end 15 minutes after the TV last used them (a phone left
