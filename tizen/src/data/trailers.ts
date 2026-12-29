@@ -37,9 +37,10 @@ const found: Record<string, Promise<string | null>> = {};
 export function findTrailer(p: { series: boolean; tmdbId?: string; title: string; originalTitle?: string; year?: number }): Promise<string | null> {
   // By the title as it is looked for, in any script: by its Latin letters alone every Korean film of
   // a year would be one
+  const named = (title: string) => bareTitle(title, p.year);
   const id = p.tmdbId
     ? `${p.series}/${p.tmdbId}`
-    : `${p.series}/${bareTitle(p.title) || p.title}/${p.originalTitle ? bareTitle(p.originalTitle) : ''}/${p.year || ''}`;
+    : `${p.series}/${named(p.title) || p.title}/${p.originalTitle ? named(p.originalTitle) || p.originalTitle : ''}/${p.year || ''}`;
   if (id in found) return found[id];
   const kind = p.series ? 'tv' : 'movie';
   const lookup = (async () => {
@@ -47,7 +48,7 @@ export function findTrailer(p: { series: boolean; tmdbId?: string; title: string
     let tmdbId = p.tmdbId || null;
     for (const name of [p.title, p.originalTitle].filter(Boolean) as string[]) {
       if (tmdbId) break;
-      const wanted = bareTitle(name);
+      const wanted = named(name);
       if (!wanted) continue;
       // TMDB's year is exact; when the provider's is one off, asked again without it, and only a
       // result a year apart at most counts
@@ -58,7 +59,7 @@ export function findTrailer(p: { series: boolean; tmdbId?: string; title: string
         const results = ((await tmdb(`search/${kind}`, query)).results as Record<string, unknown>[]) || [];
         const hit = results.filter((r) => {
           const same = [r[p.series ? 'name' : 'title'], r[p.series ? 'original_name' : 'original_title']].some(
-            (x) => typeof x === 'string' && bareTitle(x) === wanted,
+            (x) => typeof x === 'string' && named(x) === wanted,
           );
           if (!same || withYear || !p.year) return same;
           const y = parseInt(String(r[p.series ? 'first_air_date' : 'release_date'] || '').split('-')[0], 10);

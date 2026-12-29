@@ -51,6 +51,7 @@ const app = await load(`
   export { findTrailer, movieTrailer } from './src/data/trailers'; export { trending } from './src/data/trending';
   export { EpgGuide } from './src/data/epg'; export { SearchQuery, searchGuide } from './src/data/search';
   export { profileStore } from './src/data/profiles'; export { syncService } from './src/sync/service';
+  export { startPoint } from './src/screens/details'; export { Surprise } from './src/data/surprise';
   export { castRequest } from './src/sync/cast'; export { SyncClient } from './src/sync/client';
 `);
 
@@ -190,7 +191,7 @@ await section(async () => {
 await section(async () => {
   const k = app.versionKey;
   check('films that end in a year are not copies of one another', [k('Fear Street: 1994', 2021), k('Fear Street: 1978', 2021), k('Wonder Woman 1984 (2020)')], ['fear street 1994|2021', 'fear street 1978|2021', 'wonder woman 1984|2020']);
-  check('a year after the title is still its year', [k('No Way Home.2022', 2022), k('No Way Home.2022', 2021), k('No Way Home.2022')], ['no way home|2022', 'no way home|2021', 'no way home|2022']);
+  check('a year after the title is still its year', [k('No Way Home.2022', 2022), k('No Way Home.2022', 2021), k('No Way Home.2022'), k('No Way Home 2021 (2022)')], ['no way home|2022', 'no way home|2021', 'no way home|2022', 'no way home|2022']);
 });
 
 await section(async () => {
@@ -218,6 +219,10 @@ await section(async () => {
   check('My list goes by title', [lib.isFavorite(latino), lib.isFavorite(remake)], [true, false]);
   lib.toggleFavorite(latino);
   check('taken out from another copy, by its own marker', [lib.favorites('movie').length, Object.keys(lib.toJson().unfav)], [0, ['movie:4k']]);
+  const both = app.Library.load('both', 'main');
+  both.merge({ favorites: [uhd, latino, remake], favAt: { 'movie:4k': 1, 'movie:lat': 2, 'movie:new': 3 } });
+  both.toggleFavorite(latino);
+  check('and both copies, where each was added before', [both.isFavorite(uhd), both.favorites('movie').map((f) => f.id)], [false, ['new']]);
   lib.record(latino, 20 * 60000, 100 * 60000);
   check('a copy goes on where another was left', [lib.entry(uhd) && lib.entry(uhd).pos, lib.entry(remake) || null], [20 * 60000, null]);
   lib.record(uhd, 30 * 60000, 100 * 60000);
@@ -229,6 +234,11 @@ await section(async () => {
   const episode = (series, id, n) => ({ kind: 'episode', id, title: `Part ${n}`, seriesId: series, seriesTitle: 'Show', season: 1, number: n });
   lib.record(episode('a', 'a1', 1), 7 * 60000, 40 * 60000);
   check('an episode in another copy of its series too', [lib.entry(episode('b', 'b1', 1)).pos, lib.entry(episode('b', 'b2', 2)) || null], [7 * 60000, null]);
+  const other = { series: { id: 'b', name: 'Show [4K]' }, seasons: [{ number: 1, episodes: [1, 2].map((n) => ({ id: `b${n}`, season: 1, number: n, title: '', extension: 'mp4' })) }], seasonInfo: {} };
+  check('and its page starts there', app.startPoint(other, lib).map((x) => x.id || x), ['b1', true]);
+  lib.record(episode('a', 'a1', 1), 40 * 60000, 40 * 60000);
+  check('or at the next one, once that is finished', app.startPoint(other, lib).map((x) => x.id || x), ['b2', false]);
+  lib.record(episode('a', 'a2', 2), 7 * 60000, 40 * 60000);
   lib.forget(episode('b', 'b9', 9));
   check('and it is taken off with the series', lib.continueWatching.map((h) => h.ref.id), ['s2', 's1']);
   const live = { kind: 'live', id: '1', title: 'News' };
@@ -255,6 +265,12 @@ await section(async () => {
   const film = (id, name, more) => ({ id, name, extension: 'mp4', ...more });
   const data = { movies: [], series: [], topSeries: [{ id: 's', name: 'Late', genre: 'Adult' }], newReleases: [], recentSeries: [], topMovies: [film('5', 'XXX Other'), film('6', 'Rated', { ageRating: 'R' }), film('7', 'Genre', { genre: 'Adultos' }), film('8', 'Constructor'), film('9', 'Up')] };
   check('nor offered by it', app.candidatesFor(data, taste).map((x) => x.name), ['Constructor', 'Up']);
+  const street = (n, id) => film(id, `Fear Street: ${n}`, { year: 2021, poster: 'p' });
+  const seen = { history: [{ ref: { kind: 'movie', id: 'f1', title: 'Fear Street: 1994', year: 2021 }, pos: 95, dur: 100, at: 1 }], favorites: () => [] };
+  const films = [street(1994, 'f1'), street(1978, 'f2')];
+  check('one watched whose title ends in a year is known, and the next of them is not', app.candidatesFor({ ...data, topSeries: [], topMovies: films }, app.tasteOf(seen)).map((x) => x.id), ['f2']);
+  const surprise = new app.Surprise({ ...data, recentMovies: films, recentSeries: [] }, seen);
+  check('for a surprise too', [surprise.next('laugh', false), surprise.next('laugh', false)].map((x) => x && x.id), ['f2', null]);
 });
 
 await section(async () => {
@@ -286,11 +302,13 @@ await section(async () => {
   };
   const trailer = (title) => app.findTrailer({ series: false, title, year: 2019 });
   check('two Korean films of a year are two', [await trailer('기생충 (2019)'), await trailer('엑시트 (2019)')], ['video 0', 'video 1']);
+  const street = (n) => app.findTrailer({ series: false, title: `Fear Street: ${n}`, year: 2021 });
+  check('and two films that end in a year', [await street(1994), await street(1978)], ['video 2', 'video 3']);
   const plain = {};
   down = true;
   const before = await app.movieTrailer(plain, { ...film, name: 'Alien' });
   down = false;
-  check('one not found because TMDB failed is looked for again', [before, await app.movieTrailer(plain, { ...film, name: 'Alien' })], [null, 'video 2']);
+  check('one not found because TMDB failed is looked for again', [before, await app.movieTrailer(plain, { ...film, name: 'Alien' })], [null, 'video 4']);
 });
 
 // ---- The guide's worker -------------------------------------------------------------------------
@@ -389,6 +407,14 @@ await section(async () => {
   await run();
   check("a nameless device's library is taken, and not sent back for ever", [app.Library.load('abc', 'main').history.length, account.puts - sentBefore], [1, 0]);
 
+  // And what a newer version notes that this one does not keep
+  const newer = JSON.parse(JSON.stringify(account.items['library/abc'].payload.data));
+  newer.history[0].ref.later = 1;
+  newer.favorites = newer.favorites.map((f) => ({ ...f, later: 1 }));
+  elsewhere('library/abc', { data: newer });
+  await run();
+  check("nor what a newer version's has besides", account.puts - sentBefore, 0);
+
   // A profile deleted elsewhere, and changed here since
   app.profileStore.add('Leo');
   const leo = app.profileStore.profiles[1];
@@ -420,6 +446,8 @@ await section(async () => {
   check("a TV with its clock ahead plays what was just sent, in the server's time", await send(now - 3 * minute, 'e'), 1);
   check("and it is as recent by the TV's own clock", Math.abs(Date.now() - castRequest.value.at) < 5000, true);
   check('and not what is old', await send(now - 6 * minute, 'f'), 0);
+  client.clockAhead = 3 * minute; // the server's clock is the one that is wrong
+  check("one from an older version, stamped in its device's time, still plays", [await send(now - 1000), await send(now - 1000, 'g')], [1, 0]);
 
   globalThis.fetch = async () => new Response('{"devices":[]}', { headers: { date: new Date(Date.now() + 5 * minute).toUTCString() } });
   const real = new app.SyncClient('http://sync/');

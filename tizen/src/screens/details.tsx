@@ -3,7 +3,7 @@
 import { ComponentChild, ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CatalogData } from '../data/catalog';
-import { episodeRef, Library, MediaRef, movieRef, progressOf, resumable, seriesRef } from '../data/library';
+import { episodeRef, HistoryEntry, Library, MediaRef, movieRef, progressOf, resumable, seriesKey, seriesRef } from '../data/library';
 import { Episode, Movie, Series, SeriesDetail, splitGenres } from '../data/models';
 import { categoryLabel, episodeName, episodeSubtitle } from '../ui/labels';
 
@@ -298,18 +298,25 @@ export function MovieDetailScreen({ movie, versions: given, picked, close }: { m
 }
 
 /** Where "play" starts: the episode in progress, the one after the last finished, or the first. */
-function startPoint(d: SeriesDetail, library: Library): [Episode, boolean] | null {
+export function startPoint(d: SeriesDetail, library: Library): [Episode, boolean] | null {
   const all = ([] as Episode[]).concat(...d.seasons.map((s) => s.episodes));
   if (!all.length) return null;
-  const last = library.lastEpisodeOf(d.series.id);
-  const i = last ? all.findIndex((x) => x.id === last.ref.id) : -1;
+  // Of this series in any copy (another category, another provider): by title, not by id
+  const key = seriesKey(episodeRef(d.series, all[0]));
+  const watched = library.history.filter((h) => h.ref.kind === 'episode' && (h.ref.seriesId === d.series.id || seriesKey(h.ref) === key));
+  const at = (h: HistoryEntry) => {
+    const byId = all.findIndex((x) => x.id === h.ref.id);
+    return byId >= 0 ? byId : all.findIndex((x) => x.season === h.ref.season && x.number === h.ref.number);
+  };
+  const last = watched[0];
+  const i = last ? at(last) : -1;
   // Never watched: the first real episode, specials (season 0) aside
   if (i < 0 || !last) return [all.filter((x) => x.season > 0)[0] || all[0], false];
   if (resumable(last)) return [all[i], true];
   if (last.dur <= 0 || progressOf(last) < 0.95) {
     // Opened and left at once is not watched: the one left half way, else the same one again
-    const open = library.history.filter((h) => h.ref.kind === 'episode' && h.ref.seriesId === d.series.id && resumable(h))[0];
-    const j = open ? all.findIndex((x) => x.id === open.ref.id) : -1;
+    const open = watched.filter(resumable)[0];
+    const j = open ? at(open) : -1;
     return j >= 0 ? [all[j], true] : [all[i], false];
   }
   return i + 1 < all.length ? [all[i + 1], false] : [all[i], false];

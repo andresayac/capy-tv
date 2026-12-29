@@ -16,7 +16,7 @@
 //
 // Where the Flutter app keeps the account (token and keys) in the system's secure storage, a web
 // app has no keystore: it lives in the app's own localStorage, which no other app can read.
-import { Library, mainProfileId, MediaRef } from '../data/library';
+import { entryJson, HistoryEntry, Library, mainProfileId, MediaRef, refJson } from '../data/library';
 import { newId, Playlist, playlistExtra, playlistToJson, PlaylistType, playlistStore, sameAccount } from '../data/playlists';
 import { profileStore } from '../data/profiles';
 import { log } from '../log';
@@ -714,10 +714,14 @@ class SyncService extends Notifier {
   private async applyCast(e: Json): Promise<void> {
     const data = e.data as Json;
     // Its own random mark; one from an older version has only its time, equal in a repeat
-    const which = typeof e.nonce === 'string' ? e.nonce : e.at;
+    const marked = typeof e.nonce === 'string';
+    const which = marked ? e.nonce : e.at;
     // Its age in the server's time, in which it is stamped, as the clocks of two devices may be
-    // minutes apart; in this TV's while the server's is not known. Never less than none
-    const age = Math.max(0, Date.now() + (this.client!.clockAhead || 0) - (e.at as number));
+    // minutes apart; in this TV's while the server's is not known. An older version stamps its own
+    // device's time: good by either clock, as the server's may be the one that is wrong. Never less
+    // than none
+    const ahead = this.client!.clockAhead || 0;
+    const age = Math.max(0, Date.now() + (marked ? ahead : Math.min(0, ahead)) - (e.at as number));
     if (which === this.castLast || age > CAST_FOR) return;
     const at = Date.now() - age;
     if (!this.me) this.me = (await this.client!.devices()).filter((d) => d.current)[0] || null;
@@ -810,6 +814,7 @@ class SyncService extends Notifier {
     const profiles = profileStore.profiles;
     for (const id of Object.keys(this.state.libraries)) {
       const [playlist, profile] = libraryOf(id);
+      if (this.unstored[playlist]) continue; // the account has it still
       const gone = this.state.playlists[playlist];
       if (!(gone && gone.deleted) && profiles.some((p) => p.id === profile)) continue;
       items.push({ id: keys.itemId(`library/${id}`), payload: null });
@@ -925,19 +930,16 @@ function openLibrary(playlistId: string, profileId: string): Library {
 }
 
 /**
- * A library from the account as it is kept here: entries watched on a device with no name (the
- * Flutter app in a browser, dev: "") without one. Compared as it came, it would differ from the
- * one here for ever, and the two devices send each other theirs without end.
+ * A library from the account as it is kept here: without what this version does not keep, such as the
+ * empty name of a device that has none (the Flutter app in a browser) or what a newer version notes.
+ * Compared as it came, it would differ from the one here for ever, and the two devices send each
+ * other theirs without end.
  */
 function asKept(remote: Json): Json {
-  if (!Array.isArray(remote.history)) return remote;
-  const history = (remote.history as Json[]).map((h) => {
-    if (!h || h.dev !== '') return h;
-    const out = { ...h };
-    delete out.dev;
-    return out;
-  });
-  return { ...remote, history };
+  const out = { ...remote };
+  if (Array.isArray(out.favorites)) out.favorites = (out.favorites as MediaRef[]).map(refJson);
+  if (Array.isArray(out.history)) out.history = (out.history as HistoryEntry[]).map(entryJson);
+  return out;
 }
 
 const libraryId = (playlist: string, profile: string) => (profile === mainProfileId ? playlist : `${playlist}@${profile}`);

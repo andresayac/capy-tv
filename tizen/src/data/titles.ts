@@ -77,10 +77,11 @@ export function yearInTitle(s: string): number | undefined {
 
 /**
  * A title's words alone, as versionKey has them: without its year, tags or the language written
- * out, in any script. For comparing titles here and now; saved keys keep looseTitle.
+ * out, in any script. For comparing titles here and now; saved keys keep looseTitle. With its [year],
+ * where it is known, a number at the end that is another ("Fear Street: 1994") stays.
  */
-export function bareTitle(name: string): string {
-  const key = versionKey(name);
+export function bareTitle(name: string, year?: number): string {
+  const key = versionKey(name, year);
   return key.slice(0, key.lastIndexOf('|'));
 }
 
@@ -95,12 +96,11 @@ export function versionKey(name: string, year?: number): string {
   const words = searchWords(fold(name).replace(languageSuffix, ''));
   // A year after the title without brackets ("No Way Home.2022") is the year, not a word; unless the
   // title is known to be of another ("Fear Street: 1994" and "Fear Street: 1978", both of 2021)
-  const known = year !== undefined ? year : yearInTitle(name);
+  let known = year !== undefined ? year : yearInTitle(name);
   const last = words.length > 1 ? Number(words[words.length - 1]) : NaN;
   if (!isNaN(last) && last >= 1900 && last <= new Date().getFullYear() + 1 && (known === undefined || Math.abs(known - last) <= 1)) {
     words.pop();
-    if (year === undefined) year = last;
+    if (known === undefined) known = last;
   }
-  const y = year !== undefined ? year : yearInTitle(name);
-  return `${words.join(' ')}|${y === undefined ? '' : y}`;
+  return `${words.join(' ')}|${known === undefined ? '' : known}`;
 }

@@ -57,11 +57,11 @@ export class Surprise {
       return memo[k];
     };
     const suits = (x: Movie | Series) => !byMood || ((x.rating || 0) >= 6.5 && fitsMood(x.genre));
-    // By words only: an episode does not know its series' year
+    // By words only: an episode kept by an earlier version does not know its series' year
     const words = (key: string) => key.split('|')[0];
     const watched: Record<string, true> = Object.create(null); // no "constructor" in it, as {} has
     // Opened for a few seconds, or one that failed to start, is still to be offered
-    for (const h of this.library ? this.library.history : []) if (watchedFor(h)) watched[words(versionKey(h.ref.seriesTitle || h.ref.title))] = true;
+    for (const h of this.library ? this.library.history : []) if (watchedFor(h)) watched[words(versionKey(h.ref.seriesTitle || h.ref.title, h.ref.year))] = true;
     const fresh = (name: string, year?: number) => {
       const key = versionKey(name, year);
       return !this.shown[key] && !watched[words(key)];

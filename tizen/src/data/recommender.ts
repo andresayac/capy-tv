@@ -387,7 +387,7 @@ export function candidatesFor(data: CatalogData, taste: Taste): (Movie | Series)
     if (out.length >= 150) break;
     // Another copy of one watched is no new title: its tags and language do not count. None for
     // adults goes to the model, whatever the profile may watch
-    if (known.has(bareTitle(x.name)) || forAdults(x) || seen.has(x)) continue;
+    if (known.has(bareTitle(x.name, x.year)) || forAdults(x) || seen.has(x)) continue;
     seen.add(x);
     out.push(x);
   }

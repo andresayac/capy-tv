@@ -72,7 +72,7 @@ export function seriesKey(episode: MediaRef): string {
 }
 
 /** A ref as the Flutter app encodes it: these keys, in this order, the empty ones left out. */
-function refJson(r: MediaRef): MediaRef {
+export function refJson(r: MediaRef): MediaRef {
   const out: Record<string, unknown> = { kind: r.kind, id: r.id, title: r.title };
   for (const k of ['image', 'ext', 'url', 'seriesId', 'seriesTitle', 'season', 'number', 'tmdb', 'year', 'epg'] as const) {
     if (r[k] !== undefined && r[k] !== null) out[k] = r[k];
@@ -129,7 +129,7 @@ export const watchedFor = (h: HistoryEntry) => h.ref.kind !== 'live' && (progres
 /** Worth offering "continue": started for real and not (almost) finished. */
 export const resumable = (h: HistoryEntry) => h.ref.kind !== 'live' && h.pos >= 30000 && progressOf(h) < 0.95;
 
-function entryJson(h: HistoryEntry): HistoryEntry {
+export function entryJson(h: HistoryEntry): HistoryEntry {
   const out: HistoryEntry = { ref: refJson(h.ref), pos: h.pos, dur: h.dur, at: h.at };
   if (h.dev) out.dev = h.dev;
   return out;
@@ -273,26 +273,30 @@ export class Library extends Notifier {
 
   /** [r] in My list: itself, or another copy of its title (another language or quality). */
   isFavorite(r: MediaRef): boolean {
-    return this.favoriteCopy(r) !== undefined;
+    return this.favAt[refKey(r)] !== undefined || (r.kind !== 'live' && this.favoriteCopies(r).length > 0);
   }
 
-  private favoriteCopy(r: MediaRef): MediaRef | undefined {
-    if (this.favAt[refKey(r)] !== undefined) return r;
-    if (r.kind === 'live') return undefined;
-    const title = titleKey(r);
-    return this.favs.filter((f) => f.kind === r.kind && titleKey(f) === title)[0];
+  private favoriteCopies(r: MediaRef): MediaRef[] {
+    const k = refKey(r);
+    const title = titleKey(r); // a channel's is itself
+    return this.favs.filter((f) => refKey(f) === k || (f.kind === r.kind && titleKey(f) === title));
   }
 
-  /** Adds [r] to My list, or takes it out: the copy of its title there, whichever it is. */
+  /**
+   * Adds [r] to My list, or takes it out: every copy of its title there, as two devices (or this TV,
+   * when it went by copy) may have added one each.
+   */
   toggleFavorite(r: MediaRef): void {
-    const copy = this.favoriteCopy(r);
-    const k = refKey(copy || r);
-    if (copy) {
-      this.favs = this.favs.filter((f) => refKey(f) !== k);
-      // After its own marker, which a device whose clock runs ahead may have put in the future
-      this.unfav[k] = Math.max(Date.now(), (this.favAt[k] || 0) + 1);
-      delete this.favAt[k];
+    const copies = this.favoriteCopies(r).map(refKey);
+    if (copies.length) {
+      this.favs = this.favs.filter((f) => copies.indexOf(refKey(f)) < 0);
+      for (const k of copies) {
+        // After its own marker, which a device whose clock runs ahead may have put in the future
+        this.unfav[k] = Math.max(Date.now(), (this.favAt[k] || 0) + 1);
+        delete this.favAt[k];
+      }
     } else {
+      const k = refKey(r);
       // After any marker from another device whose clock runs ahead
       this.favAt[k] = Math.max(Date.now(), (this.unfav[k] || 0) + 1);
       delete this.unfav[k];
@@ -359,11 +363,6 @@ export class Library extends Notifier {
     if (!h || !resumable(h) || !h.dev || isThisDevice(h.dev)) return undefined;
     const ago = Date.now() - h.at;
     return ago > within || ago < -5 * 60 * 1000 ? undefined : h; // a clock a bit ahead is fine
-  }
-
-  /** Latest episode watched of a series, finished or not. */
-  lastEpisodeOf(seriesId: string): HistoryEntry | undefined {
-    return this.hist.filter((h) => h.ref.kind === 'episode' && h.ref.seriesId === seriesId)[0];
   }
 
   recent(kind: MediaKind): MediaRef[] {
