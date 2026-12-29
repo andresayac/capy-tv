@@ -12,6 +12,7 @@ import { Notifier } from '../ui/components';
 import { keepsOver } from './keeps_over';
 import { cleanEpisodeTitle, Episode, Movie, Series } from './models';
 import { LiveChannel } from './source';
+import { versionKey } from './titles';
 
 let storageTold = false;
 
@@ -41,6 +42,34 @@ export interface MediaRef {
 }
 
 export const refKey = (r: MediaRef) => `${r.kind}:${r.id}`;
+
+/** What versionKey made of each title and year asked about: lists are drawn again often. */
+const versionKeys = new Map<string, string>();
+
+function versionOf(title: string, year?: number): string {
+  const asked = `${title}/${year}`;
+  let k = versionKeys.get(asked);
+  if (k === undefined) versionKeys.set(asked, (k = versionKey(title, year)));
+  return k;
+}
+
+/**
+ * What makes copies of one title the same here (another language or quality, another provider), as
+ * matching.dart has it: a movie's or series' words and year; an episode's series and its number in
+ * it. One of no words (a title of symbols alone) is only itself.
+ */
+export function titleKey(r: MediaRef): string {
+  if (r.kind === 'live') return refKey(r);
+  if (r.kind === 'episode') return `${seriesKey(r)}/${r.season}x${r.number}`;
+  const k = versionOf(r.title, r.year);
+  return k[0] === '|' ? refKey(r) : `${r.kind}/${k}`;
+}
+
+/** An episode's series, as titleKey has it. */
+export function seriesKey(episode: MediaRef): string {
+  const k = versionOf(episode.seriesTitle || '', episode.year);
+  return k[0] === '|' ? `series:${episode.seriesId || refKey(episode)}` : `series/${k}`;
+}
 
 /** A ref as the Flutter app encodes it: these keys, in this order, the empty ones left out. */
 function refJson(r: MediaRef): MediaRef {
@@ -242,13 +271,23 @@ export class Library extends Notifier {
     return this.favs.filter((f) => f.kind === kind);
   }
 
+  /** [r] in My list: itself, or another copy of its title (another language or quality). */
   isFavorite(r: MediaRef): boolean {
-    return this.favAt[refKey(r)] !== undefined;
+    return this.favoriteCopy(r) !== undefined;
   }
 
+  private favoriteCopy(r: MediaRef): MediaRef | undefined {
+    if (this.favAt[refKey(r)] !== undefined) return r;
+    if (r.kind === 'live') return undefined;
+    const title = titleKey(r);
+    return this.favs.filter((f) => f.kind === r.kind && titleKey(f) === title)[0];
+  }
+
+  /** Adds [r] to My list, or takes it out: the copy of its title there, whichever it is. */
   toggleFavorite(r: MediaRef): void {
-    const k = refKey(r);
-    if (this.isFavorite(r)) {
+    const copy = this.favoriteCopy(r);
+    const k = refKey(copy || r);
+    if (copy) {
       this.favs = this.favs.filter((f) => refKey(f) !== k);
       // After its own marker, which a device whose clock runs ahead may have put in the future
       this.unfav[k] = Math.max(Date.now(), (this.favAt[k] || 0) + 1);
@@ -287,17 +326,27 @@ export class Library extends Notifier {
     this.save();
   }
 
+  /**
+   * Where [r] was left: itself, or else the latest copy of its title watched (a movie started in one
+   * language goes on in another from there).
+   */
   entry(r: MediaRef): HistoryEntry | undefined {
     const k = refKey(r);
-    return this.hist.filter((h) => refKey(h.ref) === k)[0];
+    const own = this.hist.filter((h) => refKey(h.ref) === k)[0];
+    if (own || r.kind === 'live' || r.kind === 'series') return own;
+    const title = titleKey(r);
+    return this.hist.filter((h) => h.ref.kind === r.kind && titleKey(h.ref) === title)[0];
   }
 
-  /** Most recent resumable item per title: a series appears once, with its latest episode. */
+  /**
+   * Most recent resumable item per title: a series appears once, with its latest episode, and a
+   * title watched in two copies once too.
+   */
   get continueWatching(): HistoryEntry[] {
     const seen: Record<string, true> = {};
     return this.hist.filter((h) => {
       // A series by its latest episode: one finished after it was left means it was not left there
-      const k = h.ref.seriesId || refKey(h.ref);
+      const k = h.ref.kind === 'episode' ? seriesKey(h.ref) : titleKey(h.ref);
       if (seen[k]) return false;
       seen[k] = true;
       return resumable(h);
@@ -334,10 +383,15 @@ export class Library extends Notifier {
     this.save(quiet);
   }
 
-  /** Takes [r] off Continue watching; of a series, the episodes left half watched (the finished ones say where it is up to). */
+  /**
+   * Takes [r] off Continue watching: every copy of a movie, and of a series the episodes left half
+   * watched (the finished ones say where it is up to).
+   */
   forget(r: MediaRef): void {
     const goes = (x: HistoryEntry) =>
-      r.kind === 'episode' ? x.ref.kind === 'episode' && x.ref.seriesId === r.seriesId && resumable(x) : refKey(x.ref) === refKey(r);
+      r.kind === 'episode'
+        ? x.ref.kind === 'episode' && seriesKey(x.ref) === seriesKey(r) && resumable(x)
+        : x.ref.kind === r.kind && titleKey(x.ref) === titleKey(r);
     for (const x of this.hist.filter(goes)) this.forgot[refKey(x.ref)] = Math.max(Date.now(), x.at + 1);
     this.hist = this.hist.filter((x) => !goes(x));
     this.save();

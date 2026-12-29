@@ -59,7 +59,7 @@ export class Surprise {
     const suits = (x: Movie | Series) => !byMood || ((x.rating || 0) >= 6.5 && fitsMood(x.genre));
     // By words only: an episode does not know its series' year
     const words = (key: string) => key.split('|')[0];
-    const watched: Record<string, true> = {};
+    const watched: Record<string, true> = Object.create(null); // no "constructor" in it, as {} has
     // Opened for a few seconds, or one that failed to start, is still to be offered
     for (const h of this.library ? this.library.history : []) if (watchedFor(h)) watched[words(versionKey(h.ref.seriesTitle || h.ref.title))] = true;
     const fresh = (name: string, year?: number) => {

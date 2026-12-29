@@ -14,10 +14,11 @@ import { log } from '../log';
 import { syncService } from '../sync/service';
 import { Notifier } from '../ui/components';
 import { CatalogData } from './catalog';
+import { isAdultRating } from './kids';
 import { Library, MediaRef, watchedFor } from './library';
 import { bareTitle } from './matching';
-import { Movie, Series } from './models';
-import { stableHash } from './source';
+import { isAdultTitle, Movie, Series } from './models';
+import { isAdultCategory, stableHash } from './source';
 import { trending } from './trending';
 
 export interface ChatMessage {
@@ -354,12 +355,18 @@ class Recommender extends Notifier {
 
 const keyOf = (l: Library) => `${PICKS_PREFIX}${l.playlistId}.${l.profileId}`;
 
+/** A movie or series for adults: by its name, its age rating, or a genre that says so. */
+const forAdults = (x: Movie | Series) =>
+  isAdultTitle(x.name) || (isMovie(x) && isAdultRating(x.ageRating)) || isAdultCategory(x.genre || '');
+
 /** What a profile watched (newest first, a series once) and keeps in its list. */
 export function tasteOf(library: Library): Taste {
   const described = (r: MediaRef) => `${r.kind === 'episode' && r.seriesTitle != null ? r.seriesTitle : r.title}${r.year == null ? '' : ` (${r.year})`}`;
   const once = (all: string[], max: number) => all.filter((x, i) => all.indexOf(x) === i).slice(0, max);
-  const allWatched = library.history.filter(watchedFor).map((h) => described(h.ref));
-  const allListed = library.favorites('movie').concat(library.favorites('series')).map(described);
+  // Titles for adults stay on the TV, whatever the profile may watch
+  const tellable = (r: MediaRef) => !isAdultTitle(r.seriesTitle || r.title);
+  const allWatched = library.history.filter((h) => watchedFor(h) && tellable(h.ref)).map((h) => described(h.ref));
+  const allListed = library.favorites('movie').concat(library.favorites('series')).filter(tellable).map(described);
   const watched = once(allWatched, 25);
   const listed = once(allListed, 15);
   return { watched, listed, known: allWatched.concat(allListed), hash: stableHash(watched.concat(['|'], listed).join('\n')) };
@@ -367,8 +374,7 @@ export function tasteOf(library: Library): Taste {
 
 /** Titles to pick from: trending this week, best rated and new, movies and series, that the profile has not watched nor listed. */
 export function candidatesFor(data: CatalogData, taste: Taste): (Movie | Series)[] {
-  const known: Record<string, true> = {};
-  for (const t of taste.known) known[bareTitle(t)] = true;
+  const known = new Set(taste.known.map(bareTitle));
   const seen = new Set<Movie | Series>();
   const all = trending.available(data).map((x): Movie | Series => x.item).concat(
     data.topMovies.slice(0, 60),
@@ -379,8 +385,9 @@ export function candidatesFor(data: CatalogData, taste: Taste): (Movie | Series)
   const out: (Movie | Series)[] = [];
   for (const x of all) {
     if (out.length >= 150) break;
-    // Another copy of one watched is no new title: its tags and language do not count
-    if (known[bareTitle(x.name)] || seen.has(x)) continue;
+    // Another copy of one watched is no new title: its tags and language do not count. None for
+    // adults goes to the model, whatever the profile may watch
+    if (known.has(bareTitle(x.name)) || forAdults(x) || seen.has(x)) continue;
     seen.add(x);
     out.push(x);
   }

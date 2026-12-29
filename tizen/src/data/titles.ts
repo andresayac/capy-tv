@@ -93,9 +93,11 @@ const languageSuffix = /(?:\s[-|:]\s*|\s*\()(?:latino|castellano|espanol|ingles|
 export function versionKey(name: string, year?: number): string {
   // The language written out after the title ("Dark - Latino") is a version too; search keeps it
   const words = searchWords(fold(name).replace(languageSuffix, ''));
-  // A year after the title without brackets ("No Way Home.2022") is the year, not a word
+  // A year after the title without brackets ("No Way Home.2022") is the year, not a word; unless the
+  // title is known to be of another ("Fear Street: 1994" and "Fear Street: 1978", both of 2021)
+  const known = year !== undefined ? year : yearInTitle(name);
   const last = words.length > 1 ? Number(words[words.length - 1]) : NaN;
-  if (!isNaN(last) && last >= 1900 && last <= new Date().getFullYear() + 1) {
+  if (!isNaN(last) && last >= 1900 && last <= new Date().getFullYear() + 1 && (known === undefined || Math.abs(known - last) <= 1)) {
     words.pop();
     if (year === undefined) year = last;
   }

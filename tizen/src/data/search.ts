@@ -221,7 +221,9 @@ export interface OnAir {
  */
 export function searchGuide(guide: EpgGuide, channels: LiveChannel[], q: SearchQuery, now = Date.now()): OnAir[] {
   const found: OnAir[] = [];
-  const hits: Record<string, boolean> = {}; // the same programme name comes up on many channels
+  // The same programme name comes up on many channels. With nothing in it but what is put there: a
+  // plain {} has a "constructor" already
+  const hits: Record<string, boolean> = Object.create(null);
   for (const c of channels) {
     if (!guide.has(c.epgId)) continue;
     for (const e of guide.between(c.epgId, now, now + 12 * 60 * 60 * 1000)) {

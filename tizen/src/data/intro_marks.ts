@@ -8,28 +8,49 @@ export interface Intro {
   end: number | null;
 }
 
-const key = (seriesTitle: string) => `intro/${looseTitle(seriesTitle)}`;
+/**
+ * By the title in any script: one in Korean or Russian, of no Latin letters, has its own. A title in
+ * Latin letters alone has the key it always had; one of nothing but symbols has none.
+ */
+function key(seriesTitle: string): string | null {
+  const title = looseTitle(seriesTitle, true);
+  return title ? `intro/${title}` : null;
+}
+
+/** As marks were kept before, by the Latin letters alone: every title without them shared one. */
+function oldKey(seriesTitle: string): string | null {
+  const latin = looseTitle(seriesTitle);
+  return !latin || latin === looseTitle(seriesTitle, true) ? null : `intro/${latin}`;
+}
 
 export const introMarks = {
   of(seriesTitle: string): Intro | null {
+    const k = key(seriesTitle);
+    if (!k) return null;
     try {
-      const raw = localStorage.getItem(key(seriesTitle));
+      const old = oldKey(seriesTitle);
+      const raw = localStorage.getItem(k) || (old && localStorage.getItem(old));
       if (!raw) return null;
       const j = JSON.parse(raw);
       const at = (v: unknown) => (typeof v === 'number' ? v : null);
-      return { start: at(j.start), end: at(j.end) };
+      const intro = { start: at(j.start), end: at(j.end) };
+      return intro.start === null && intro.end === null ? null : intro;
     } catch {
       return null;
     }
   },
 
   save(seriesTitle: string, intro: Intro): void {
+    const k = key(seriesTitle);
+    if (!k) return;
     try {
-      if (intro.start === null && intro.end === null) return localStorage.removeItem(key(seriesTitle));
+      // Taken off. Where an old key could still answer (shared with a title in Latin letters, so not
+      // removed), an empty mark says it is gone
+      if (intro.start === null && intro.end === null && !oldKey(seriesTitle)) return localStorage.removeItem(k);
       const j: Record<string, number> = {};
       if (intro.start !== null) j.start = intro.start;
       if (intro.end !== null) j.end = intro.end;
-      localStorage.setItem(key(seriesTitle), JSON.stringify(j));
+      localStorage.setItem(k, JSON.stringify(j));
     } catch {
       // No storage: it is not kept
     }

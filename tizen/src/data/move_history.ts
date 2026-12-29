@@ -13,10 +13,12 @@ export interface MigrationResult {
   missing: string[]; // titles the new provider does not seem to have
 }
 
+/** [items] by [key]; none under an empty one (a title of nothing but tags or symbols). */
 function group<T>(items: T[], key: (x: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
   for (const x of items) {
     const k = key(x);
+    if (!k) continue;
     const list = map.get(k);
     if (list) list.push(x);
     else map.set(k, [x]);
@@ -124,7 +126,8 @@ export class LibraryMigration {
   }
 
   private channel(r: MediaRef): MediaRef | null {
-    const c = (r.epg ? this.liveByEpg.get(r.epg.toLowerCase()) : undefined) || this.liveByName.get(looseChannel(r.title));
+    // In any script, as liveByName is made: by the Latin letters alone "Россия 24" would be "24"
+    const c = (r.epg ? this.liveByEpg.get(r.epg.toLowerCase()) : undefined) || this.liveByName.get(looseChannel(r.title, true));
     return c ? channelRef(c) : null;
   }
 

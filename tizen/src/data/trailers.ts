@@ -1,6 +1,6 @@
 // Which trailer a title has (app/lib/ui/trailer.dart, app/lib/data/trending.dart): the provider's
 // own, else TMDB's, in the app's language when there is one, else in English.
-import { bareTitle, looseTitle, yearInTitle } from './matching';
+import { bareTitle, yearInTitle } from './matching';
 import { Movie, Series } from './models';
 import { fullMovie } from './movie_details';
 import { ContentSource } from './source';
@@ -35,7 +35,11 @@ const found: Record<string, Promise<string | null>> = {};
  * does not lend its trailer. Asked once per session.
  */
 export function findTrailer(p: { series: boolean; tmdbId?: string; title: string; originalTitle?: string; year?: number }): Promise<string | null> {
-  const id = p.tmdbId ? `${p.series}/${p.tmdbId}` : `${p.series}/${looseTitle(p.title)}/${p.year || ''}`;
+  // By the title as it is looked for, in any script: by its Latin letters alone every Korean film of
+  // a year would be one
+  const id = p.tmdbId
+    ? `${p.series}/${p.tmdbId}`
+    : `${p.series}/${bareTitle(p.title) || p.title}/${p.originalTitle ? bareTitle(p.originalTitle) : ''}/${p.year || ''}`;
   if (id in found) return found[id];
   const kind = p.series ? 'tv' : 'movie';
   const lookup = (async () => {
@@ -81,18 +85,27 @@ export function trendTrailer(t: Trend): Promise<string | null> {
   return findTrailer({ series: t.series, tmdbId: String(t.tmdbId), title: t.title });
 }
 
-const movieTrailers: Record<string, Promise<string | null>> = {};
+/** By the source, as ids are each provider's. */
+const movieTrailers = new WeakMap<ContentSource, Record<string, Promise<string | null>>>();
 
 /**
  * A provider's movie: its own trailer from the full record, else TMDB's; once per movie. The record
  * is the one the hero's backdrop came from, when it did: a TV asks the provider once.
  */
 export function movieTrailer(source: ContentSource, movie: Movie): Promise<string | null> {
-  if (movie.id in movieTrailers) return movieTrailers[movie.id];
+  let known = movieTrailers.get(source);
+  if (!known) movieTrailers.set(source, (known = {}));
+  if (movie.id in known) return known[movie.id];
+  const trailers = known;
   // Without the full record, the listing's name and year will do
-  return (movieTrailers[movie.id] = fullMovie(source, movie).then(
-    (m) => youtubeId(m.trailer) || findTrailer({ series: false, tmdbId: m.tmdbId, title: m.name, originalTitle: m.originalName, year: m.year || yearInTitle(m.name) }),
-  ));
+  const lookup = fullMovie(source, movie)
+    .then((m) => youtubeId(m.trailer) || findTrailer({ series: false, tmdbId: m.tmdbId, title: m.name, originalTitle: m.originalName, year: m.year || yearInTitle(m.name) }))
+    .then((trailer) => {
+      // None may be TMDB failing: asked again next time (findTrailer remembers a real none)
+      if (!trailer) delete trailers[movie.id];
+      return trailer;
+    });
+  return (trailers[movie.id] = lookup);
 }
 
 /** A provider's series: its own trailer, else TMDB's (by name and year: series rarely carry a TMDB id). */

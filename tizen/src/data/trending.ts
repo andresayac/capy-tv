@@ -253,12 +253,15 @@ function pick(movies: Record<string, unknown>[], series: Record<string, unknown>
   return out;
 }
 
-/** A catalog's movies and series by TMDB id and by loose title, built once per catalog. */
+/**
+ * A catalog's movies and series by TMDB id and by loose title, built once per catalog. With nothing
+ * in them but what is put there: a plain {} has a "constructor" already, and there is a film so called.
+ */
 class Index {
-  private moviesById: Record<string, Movie> = {};
-  private seriesById: Record<string, Series> = {};
-  private moviesByTitle: Record<string, Movie[]> = {};
-  private seriesByTitle: Record<string, Series[]> = {};
+  private moviesById: Record<string, Movie> = Object.create(null);
+  private seriesById: Record<string, Series> = Object.create(null);
+  private moviesByTitle: Record<string, Movie[]> = Object.create(null);
+  private seriesByTitle: Record<string, Series[]> = Object.create(null);
 
   constructor(data: CatalogData) {
     for (const m of data.movies) {
