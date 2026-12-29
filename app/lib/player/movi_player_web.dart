@@ -227,6 +227,7 @@ class CapyWebPlayer extends PlatformPlayer {
   var _session = 0;
   var _wantPlay = true;
   var _started = false; // movi showed a picture or moved on: its errors are the app's then
+  Duration? _from; // where movi is, since it got there: past it, it moves on
   var _fellBack = false; // movi could not open it, the <video> has it
   var _replays = 0; // plays the <video> was asked again, its first called off (see _forwardVideo)
   var _prefsApplied = false;
@@ -452,6 +453,7 @@ class CapyWebPlayer extends PlatformPlayer {
     _wantPlay = play;
     _replays = 0;
     _started = false;
+    _from = null;
     _fellBack = false;
     _prefsApplied = false;
     decoderNote.value = '';
@@ -495,7 +497,8 @@ class CapyWebPlayer extends PlatformPlayer {
     return Media(hls, httpHeaders: media.httpHeaders);
   }
 
-  Future<void> _openVideo(Media media, {required bool play}) async {
+  Future<void> _openVideo(Media media, {required bool play, Duration at = Duration.zero}) async {
+    final session = _session;
     _host?.callMethod('close'.toJS); // its small window with it
     _setMoviPip(false);
     moviActive.value = false;
@@ -503,6 +506,14 @@ class CapyWebPlayer extends PlatformPlayer {
     if (_video.state.volume != _volume) await _video.setVolume(_volume);
     await _video.open(media, play: play);
     if (_rate != 1) await _video.setRate(_rate);
+    if (at <= Duration.zero) return;
+    // It seeks once it knows the length
+    try {
+      if (_video.state.duration <= Duration.zero) await _video.stream.duration.firstWhere((d) => d > Duration.zero);
+    } on StateError {
+      return; // closed meanwhile
+    }
+    if (session == _session && !_disposed && !moviActive.value) await _video.seek(at);
   }
 
   /// Back to nothing, as media_kit's players do on opening, with what carries over.
@@ -570,7 +581,9 @@ class CapyWebPlayer extends PlatformPlayer {
       if (!_started && !_fellBack && media != null) {
         _fellBack = true;
         debugPrint('movi: could not open the file ($message); trying <video>');
-        unawaited(_openVideo(_videoMedia(media), play: _wantPlay));
+        // Where it resumes, which was asked of movi: from the start, its saved place would be lost
+        final at = _liveHls == null ? state.position : Duration.zero;
+        unawaited(_openVideo(_videoMedia(media), play: _wantPlay, at: at));
         return;
       }
       _setBuffering(false);
@@ -616,12 +629,20 @@ class CapyWebPlayer extends PlatformPlayer {
       state = state.copyWith(duration: duration);
       _add(durationController, duration);
     }
+    // Under way once it shows a picture, or its time moves on from where it opened (a file with
+    // sound only). Not by its size, which its header says before anything plays, nor by the place
+    // it is going to: movi may still fail then, and the <video> has its try
+    final position = _secs(d['t']);
+    _from = loaded && d['landed'] == true ? _from ?? position : null;
+    final frames = (d['frames'] as num?)?.toInt() ?? 0;
+    final starts =
+        !_started && loaded && (frames > 0 || position - (_from ?? position) > const Duration(milliseconds: 500));
+    if (starts) _started = true;
     if (loaded) {
-      final position = _secs(d['t']);
-      if (position != state.position) {
+      if (position != state.position || starts) {
         state = state.copyWith(position: position);
-        _add(positionController, position);
-        if (position > const Duration(milliseconds: 500)) _started = true;
+        // Told once it is under way: the player screen takes a time as a film that started
+        if (_started) _add(positionController, position);
       }
       final buffer = _secs(d['buffered']);
       if (buffer != state.buffer) {
@@ -629,7 +650,6 @@ class CapyWebPlayer extends PlatformPlayer {
         _add(bufferController, buffer);
       }
     }
-    if (w > 0) _started = true;
 
     _moviState = s;
     final ended = type == 'ended' || d['ended'] == true || s == 'ended';
@@ -859,6 +879,8 @@ class CapyWebPlayer extends PlatformPlayer {
   @override
   Future<void> seek(Duration duration) async {
     if (!moviActive.value) return _video.seek(duration);
+    // Said at once while it opens: left before it starts, its place is kept, and not as the start
+    if (!_started) state = state.copyWith(position: duration);
     _call('seek', (duration.inMilliseconds / 1000).toJS);
   }
 

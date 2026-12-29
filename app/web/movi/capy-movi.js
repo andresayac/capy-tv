@@ -179,6 +179,8 @@ const BLACK_LIMIT = 10;
 /** Waiting this long with no new frame, while SOUND_READY seconds of sound are decoded, blames the decoder. */
 const WAIT_LIMIT_MS = 4000;
 const SOUND_READY = 5;
+/** Back on screen after a while hidden, the picture catches up with the sound this long before it is judged. */
+const SHOWN_AGAIN_MS = 3000;
 /** A frame whose brightest sampled pixel is darker than this is black. */
 const BLACK_LUMA = 20;
 const DECODE_ERROR = /decod|encodingerror|operationerror|codec/i;
@@ -209,6 +211,7 @@ class CapyMoviHost {
     this.switched = null; // why it went to software, once it has
     this.timer = 0;
     this.wantPlay = false;
+    this.target = null; // where it was told to go, until it gets there (see time)
     this.sampler = 0;
     this.sampleVideo = null;
     this.luma = null;
@@ -227,6 +230,7 @@ class CapyMoviHost {
     this.opts = opts;
     this.switched = null;
     this.wantPlay = !opts.paused;
+    this.target = opts.start > 0 ? opts.start : null;
     // Tracks to put on once the element has read the file: the file's own defaults for now
     this.wantAudio = null;
     this.wantSub = undefined;
@@ -245,6 +249,7 @@ class CapyMoviHost {
     this.session++;
     this.unmount();
     this.source = null;
+    this.target = null;
   }
 
   mount(mode, at, audio, sub, play) {
@@ -280,6 +285,7 @@ class CapyMoviHost {
           if (now - this.lastTimeSent < TIME_EVERY_MS) return;
           this.lastTimeSent = now;
         }
+        if (name === 'seeked') this.target = null;
         this.emit(name);
       });
     }
@@ -335,7 +341,7 @@ class CapyMoviHost {
     if (audio != null) this.wantAudio = audio;
     if (sub !== undefined) this.wantSub = sub;
     if (this.wantAudio != null || this.wantSub !== undefined) this.applyWanted(el);
-    this.watch = { lastFrames: -1, frameAt: null, black: 0, sawPicture: false, lastT: null, waitFrames: null, waitSince: null };
+    this.watch = { lastFrames: -1, frameAt: null, black: 0, sawPicture: false, lastT: null, waitFrames: null, waitSince: null, hidden: false, shownAt: null };
     this.landed = false;
     if (mode === 'hardware') {
       this.sample();
@@ -553,6 +559,9 @@ class CapyMoviHost {
     // A live channel is read as it comes: there is nothing behind or ahead to go to
     if (CapyMoviHost.endless(this.source)) return;
     t = Math.max(0, t);
+    // Kept until it gets there: software taking over on the way goes there too, not to where the
+    // clock still is, the film's start when it resumes
+    this.target = t;
     let state = 'idle';
     try {
       state = (el.player && el.player.getState && el.player.getState()) || 'idle';
@@ -563,6 +572,7 @@ class CapyMoviHost {
     // starts here instead
     if (!el.player || state === 'idle' || state === 'loading') {
       el.setAttribute('startat', String(t));
+      this.landed = false;
       return;
     }
     el.currentTime = t;
@@ -662,6 +672,13 @@ class CapyMoviHost {
     }
     const duration = el ? el.duration : 0;
     const t = el ? this.time(el, state) : 0;
+    let frames = 0;
+    try {
+      const health = p && p.getRenderHealth && p.getRenderHealth();
+      frames = (health && health.framesPresented) || 0;
+    } catch (e) {
+      frames = 0;
+    }
     const buffered = Number.isFinite(duration) && duration > 0 ? Math.min(duration, t + this.ahead()) : t + this.ahead();
     return {
       type,
@@ -673,6 +690,10 @@ class CapyMoviHost {
       state,
       w: el ? el.videoWidth || 0 : 0,
       h: el ? el.videoHeight || 0 : 0,
+      // Pictures shown, and whether t is where it is or where it is going: w and h come from the
+      // file's header, before anything plays
+      frames,
+      landed: this.landed && this.target == null,
       dar: this.shape(el),
       pip: !!(el && el._pipWindow),
       volume: this.volume,
@@ -708,6 +729,7 @@ class CapyMoviHost {
    */
   time(el, state) {
     const t = el.currentTime || 0;
+    if (this.target != null && (state === 'playing' || state === 'paused') && Math.abs(t - this.target) < 2) this.target = null;
     if (this.landed) return t;
     const at = parseFloat(el.getAttribute('startat') || '0') || 0;
     const there = state === 'playing' || state === 'paused' || state === 'ended' || (state === 'buffering' && t > 0);
@@ -847,10 +869,23 @@ class CapyMoviHost {
     const err = this.errors.find((e) => DECODE_ERROR.test(e));
     if (err) return this.toSoftware(`decoder error: ${err}`);
 
+    const w = this.watch;
+    // On a hidden page (another tab, a window over it) movi plays the sound and draws no picture:
+    // no decoder's fault. Its own small window is still seen
+    if (document.hidden && !el._pipWindow) {
+      w.hidden = true;
+    } else if (w.hidden) {
+      w.hidden = false;
+      w.shownAt = performance.now();
+    }
+    if (w.hidden || (w.shownAt != null && performance.now() - w.shownAt < SHOWN_AGAIN_MS)) {
+      w.lastT = w.frameAt = w.waitSince = null;
+      return;
+    }
+
     const state = p.getState && p.getState();
     const health = p.getRenderHealth && p.getRenderHealth();
     const frames = health ? health.framesPresented : null;
-    const w = this.watch;
     if ((state === 'buffering' || state === 'loading' || state === 'ready') && !el.paused) {
       if (w.waitFrames !== frames || w.waitSince == null) {
         w.waitFrames = frames;
@@ -911,8 +946,16 @@ class CapyMoviHost {
   toSoftware(why) {
     if (this.mode !== 'hardware' || !this.el) return;
     const el = this.el, p = el.player;
-    // A live channel opens again where it is now, with no place to go back to
-    const at = CapyMoviHost.endless(this.source) ? 0 : Math.max(0, (el.currentTime || 0) - 1);
+    let state = 'idle';
+    try {
+      state = (p && p.getState && p.getState()) || 'idle';
+    } catch (e) {
+      state = 'idle';
+    }
+    // A live channel opens again where it is now, with no place to go back to. A film, where it is
+    // or where it was going (a resume, a seek)
+    const now = this.time(el, state);
+    const at = CapyMoviHost.endless(this.source) ? 0 : Math.max(0, (this.target ?? now) - 1);
     let audio = null, sub = undefined;
     try {
       const tm = p && p.trackManager;
