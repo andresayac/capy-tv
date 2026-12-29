@@ -319,6 +319,8 @@ var _askingRating = false; // of a movie about to play: pressed again meanwhile,
 /// asking for the PIN then would keep a child from every movie of a slow panel.
 Future<bool> mayPlay(BuildContext context, ContentSource source, Movie m, {bool full = false}) async {
   if (!ProfileStore.instance.current.kids) return true;
+  // Its screen, not what was pressed on it: a carousel may have moved on by the time the rating comes
+  final screen = Navigator.of(context).context, route = ModalRoute.of(context);
   var rating = m.ageRating;
   if (rating == null && !full && source is MovieDetails) {
     if (_askingRating) return false;
@@ -330,21 +332,22 @@ Future<bool> mayPlay(BuildContext context, ContentSource source, Movie m, {bool 
     } finally {
       _askingRating = false;
     }
-    if (!context.mounted) return false;
+    if (!screen.mounted || route?.isCurrent == false) return false; // left meanwhile
   }
   if (!isAdultRating(rating)) return true;
   if (adultActionsHidden) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.kidsAdultTitle)));
+    ScaffoldMessenger.of(screen).showSnackBar(SnackBar(content: Text(screen.l10n.kidsAdultTitle)));
     return false;
   }
-  return confirmPin(context);
+  return confirmPin(screen);
 }
 
 /// Plays [m] from wherever it is offered with a Play of its own, if the profile may ([mayPlay]).
 Future<void> playMovie(BuildContext context, ContentSource source, Movie m) async {
-  if (!await mayPlay(context, source, m) || !context.mounted) return;
+  final screen = Navigator.of(context).context; // as in [mayPlay]
+  if (!await mayPlay(context, source, m) || !screen.mounted) return;
   // With its other versions, should this one fail
-  await playQueue(context, [movieItem(source, m)]);
+  await playQueue(screen, [movieItem(source, m)]);
 }
 
 class MovieDetailScreen extends StatelessWidget {

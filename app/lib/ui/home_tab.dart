@@ -440,7 +440,7 @@ class _NewEpisodesRailState extends State<_NewEpisodesRail> {
 
   List<NewEpisodes> _found = const [];
   Library? _library;
-  Object? _seen; // the episodes watched that [_found] was worked out from
+  Object? _seen; // the episodes watched and the lists that [_found] was worked out from
   var _turn = 0; // of the last [_load]: an earlier one that ends later is out of date
 
   /// What tells that an episode was watched, or the history cleared.
@@ -453,9 +453,20 @@ class _NewEpisodesRailState extends State<_NewEpisodesRail> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _look();
+  }
+
+  // Home is built anew as its lists come in, the series among them maybe later than the rest
+  @override
+  void didUpdateWidget(_NewEpisodesRail old) {
+    super.didUpdateWidget(old);
+    _look();
+  }
+
+  void _look() {
     final library = LibraryScope.maybeOf(context);
     if (library == null) return;
-    final seen = _episodesOf(library);
+    final seen = (_episodesOf(library), widget.catalog.loaded);
     if (library == _library && seen == _seen) return;
     // One just watched: the row stays as it was until the new answer comes
     if (library != _library) _found = _shown[library]?[widget.upNext] ?? const [];

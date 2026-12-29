@@ -53,11 +53,14 @@ bool updatesListsOnReturn(Duration age) => age > XtreamSource.listsFresh && nowP
 /// Shell of an open playlist: Home, Live TV, Movies, Series and Search; the account and
 /// settings open from the side bar (wide) or the Home header.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.playlist, required this.source, this.account});
+  const HomeScreen({super.key, required this.playlist, required this.source, this.account, this.profile});
 
   final Playlist playlist;
   final ContentSource source;
   final AccountInfo? account; // Xtream only
+
+  /// Who [source] was opened for, as it was when it began to open; the current one when not given.
+  final Profile? profile;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -99,7 +102,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _profile = widget.profile ?? ProfileStore.instance.current;
     WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance.addListener(_remoteMoved);
     currentCatalog.value = _catalog;
     currentAiring.value = Airing.of(_source);
     openPlaylist.value = _inTitleBar;
@@ -108,6 +113,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     AppUpdate.available.addListener(_offerUpdate);
     ProfileStore.instance.addListener(_profileChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _profileChanged(); // while the playlist was opening
+      if (_left) return;
       _onCast(); // one that opened this playlist
       _offerUpdate(); // found before Home opened
       _warnExpiry();
@@ -185,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } on Object catch (e) {
         error = e;
       }
-      if (!mounted || turn != _casts) return; // left, or something else was sent
+      if (!mounted || _left || turn != _casts) return; // or something else was sent
       if (error != null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorText(context.l10n, error))));
         return;
@@ -203,6 +210,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     unawaited(playFromLibrary(context, _source, r.ref, from: r.position));
   }
+
+  /// Closed, though still sliding away.
+  bool get _left => ModalRoute.of(context)?.isActive == false;
 
   var _casts = 0; // what was sent here so far: one that waits for the lists gives way to the next
 
@@ -277,9 +287,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final catalog = fresh = Catalog(source);
       void showNew() {
         _catalog.close();
-        final focused = FocusManager.instance.primaryFocus?.context;
         setState(() {
-          _held = focused != null && focused.mounted && focused.findAncestorWidgetOfExactType<_SideNav>() != null;
+          _held = _inMenu;
           _source = source;
           _catalog = catalog;
           _generation++;
@@ -330,7 +339,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }();
 
   /// The profile this playlist was opened for, as it was then.
-  final _profile = ProfileStore.instance.current;
+  late final Profile _profile;
   var _reopening = false;
 
   /// Deleted on another device (by sync) while its playlist is open here: the playlist closes, as
@@ -357,6 +366,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (s case final Closable c) c.close();
     }
     WidgetsBinding.instance.removeObserver(this);
+    FocusManager.instance.removeListener(_remoteMoved);
     castRequest.removeListener(_onCast);
     AppUpdate.available.removeListener(_offerUpdate);
     ProfileStore.instance.removeListener(_profileChanged);
@@ -417,9 +427,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_tab != HomeTab.search) setState(() => _tab = HomeTab.search);
   }
 
-  /// The tabs were built anew with the remote on the side menu: what takes the focus as it comes in
-  /// (the first title, the hero's Play) leaves it there, until it goes into the tab.
+  /// The tabs were built anew with the remote on the side menu, or it went on along the menu while
+  /// the tab was loading: what takes the focus as it comes in (the first title, the hero's Play)
+  /// leaves it there, until it goes into the tab.
   var _held = false;
+
+  bool get _inMenu {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    return focused != null && focused.mounted && focused.findAncestorWidgetOfExactType<_SideNav>() != null;
+  }
+
+  void _remoteMoved() {
+    if (!mounted || _held || _navNodes[_tab].hasPrimaryFocus || _scopes[_tab].focusedChild != null) return;
+    if (_inMenu) setState(() => _held = true);
+  }
 
   /// Shows tab [i] and moves the focus into it: back to what was focused there before, or its
   /// first item. Without this a remote would stay on the button that switched tabs, now hidden.

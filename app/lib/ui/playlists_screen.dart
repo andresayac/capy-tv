@@ -203,7 +203,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       }
       session.publish();
       final home = MaterialPageRoute<void>(
-        builder: (_) => HomeScreen(playlist: p, source: session.source, account: session.account),
+        builder: (_) =>
+            HomeScreen(playlist: p, source: session.source, account: session.account, profile: session.profile),
       );
       await Navigator.of(context).push(home);
       // Only once Home is off the screen: it is still built while it slides away

@@ -42,15 +42,16 @@ class _Source implements ContentSource, KidsFilter {
 
   final int categories;
   final bool withSeries;
-  var failMovies = 0, moviesAsked = 0; // times
+  var failMovies = 0, failSeries = 0, moviesAsked = 0; // times
   var shortAsked = 0;
-  Completer<void>? listsWait;
+  Completer<void>? listsWait, categoriesWait;
   Future<EpgGuide> Function()? guideFrom;
 
   @override
-  Future<List<Category>> liveCategories() async => [
-    for (var i = 0; i < categories; i++) Category(id: '$i', name: 'Cat $i'),
-  ];
+  Future<List<Category>> liveCategories() async {
+    await categoriesWait?.future;
+    return [for (var i = 0; i < categories; i++) Category(id: '$i', name: 'Cat $i')];
+  }
 
   @override
   Future<List<LiveChannel>> liveChannels([String? c]) async => [
@@ -79,12 +80,18 @@ class _Source implements ContentSource, KidsFilter {
   Future<List<Category>> seriesCategories() async => const [];
 
   @override
-  Future<List<Series>> series([String? c]) async => withSeries
-      ? [
-          const Series(id: 'up', name: 'Upnexter'),
-          Series(id: 'nw', name: 'Newepper', updated: DateTime.now().add(const Duration(days: 1))),
-        ]
-      : const [];
+  Future<List<Series>> series([String? c]) async {
+    if (failSeries > 0) {
+      failSeries--;
+      throw const SourceException(SourceError.providerBusy);
+    }
+    return withSeries
+        ? [
+            const Series(id: 'up', name: 'Upnexter'),
+            Series(id: 'nw', name: 'Newepper', updated: DateTime.now().add(const Duration(days: 1))),
+          ]
+        : const [];
+  }
 
   @override
   Future<SeriesDetail> seriesDetail(Series s) async => SeriesDetail(
@@ -256,6 +263,22 @@ void main() {
       await _open(t, source);
       await _go(t, 1);
       expect(FocusManager.instance.primaryFocus!.context!.findAncestorWidgetOfExactType<PrimaryButton>(), isNotNull);
+    });
+
+    testWidgets('gone on along the side menu meanwhile, it stays there as the tab comes in', (t) async {
+      final source = _Source()..categoriesWait = Completer();
+      await _open(t, source);
+      await _go(t, 3);
+      expect(_on, 'nav 3');
+      await _press(t, LogicalKeyboardKey.arrowDown);
+      expect(_on, 'nav 4');
+      source.categoriesWait!.complete();
+      await _settle(t);
+      expect(find.text('Cat 1'), findsOneWidget);
+      expect(_on, 'nav 4');
+      await _press(t, LogicalKeyboardKey.arrowRight);
+      expect(_node('tab 3').hasFocus, isTrue, reason: 'into the tab on screen all the same');
+      expect(_on, isNot('tab 3'), reason: 'on something');
     });
 
     testWidgets('back from the cast opened in the side menu is on the cast again', (t) async {
@@ -473,6 +496,15 @@ void main() {
       expect(row('Up next', 'Upnexter'), findsWidgets);
     });
 
+    testWidgets('come in with the list of series, one that failed at first', (t) async {
+      await watched('up', 2);
+      await _open(t, _Source(withSeries: true)..failSeries = 1, size: const Size(1920, 4000));
+      expect(find.text('Up next'), findsNothing);
+      await t.pump(Catalog.retryAfter);
+      await _settle(t);
+      expect(row('Up next', 'Upnexter'), findsWidgets);
+    });
+
     testWidgets('go on to the next episode as one is watched', (t) async {
       await watched('up', 2);
       await _open(t, _Source(withSeries: true), size: const Size(1920, 4000));
@@ -554,7 +586,7 @@ void main() {
       reopened.add(id);
     }
 
-    Future<NavigatorState> open(WidgetTester t) async {
+    Future<NavigatorState> open(WidgetTester t, {Profile Function(Profile)? as}) async {
       reopened = [];
       store.addListener(reopen);
       addTearDown(() => store.removeListener(reopen));
@@ -574,7 +606,7 @@ void main() {
       unawaited(
         navigator.push(
           MaterialPageRoute<void>(
-            builder: (_) => HomeScreen(playlist: _playlist, source: _Source()),
+            builder: (_) => HomeScreen(playlist: _playlist, source: _Source(), profile: as?.call(store.current)),
           ),
         ),
       );
@@ -597,6 +629,12 @@ void main() {
       expect(find.byType(HomeScreen), findsNothing);
       expect(reopened, ['p']);
       expect(store.current.id, ana);
+    });
+
+    testWidgets('changed on another device while it was opening', (t) async {
+      await open(t, as: (p) => p.copyWith(adult: false));
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(reopened, ['p']);
     });
 
     testWidgets('changed here', (t) async {

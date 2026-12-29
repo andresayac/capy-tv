@@ -128,6 +128,41 @@ void main() {
     expect(pin, findsWidgets);
   });
 
+  testWidgets('from a carousel that moved on while the record came, but not from a screen left', (t) async {
+    for (final left in [false, true]) {
+      final record = Completer<Movie>();
+      final item = CatalogItem.movie(_Source(() => record.future), _listed);
+      final gone = ValueNotifier(false);
+      await show(
+        t,
+        Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: gone,
+            builder: (_, gone, _) => gone
+                ? const Text('the next one')
+                : Builder(
+                    builder: (context) =>
+                        PrimaryButton(icon: Icons.play_arrow, label: 'Play', onPressed: () => item.play!(context)),
+                  ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Play'));
+      await t.pump();
+      if (left) {
+        final navigator = Navigator.of(t.element(find.text('Play')));
+        unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('elsewhere')))));
+        await wait(t);
+      }
+      gone.value = true;
+      await t.pump();
+      record.complete(_rated('R'));
+      await wait(t);
+      expect(pin, left ? findsNothing : findsWidgets);
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('and from "Surprise me"', (t) async {
     final source = _Source(() async => _rated('R'));
     await show(t, SurpriseScreen(source: source, catalog: Catalog(source)));
