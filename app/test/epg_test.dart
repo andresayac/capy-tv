@@ -445,6 +445,17 @@ http://h/b.ts''')
     expect(LiveChannel.fromJson({'stream_id': 1, 'name': 'Canal Dos', 'epg_channel_id': 'dos.tv'}).epgId, 'dos.tv');
   });
 
+  test('a short guide in plain text is read as written, also where it could be base64', () {
+    String title(String sent) =>
+        EpgEntry.fromXtream({'title': sent, 'start_timestamp': 1793889000, 'stop_timestamp': 1793890800})!.title;
+    for (final plain in ['Film', 'Kids', 'Show', 'News']) {
+      expect(title(plain), plain);
+    }
+    for (final text in ['Línea 1\nLínea 2', '---', '...', '***', '24', 'Мир']) {
+      expect(title(base64.encode(utf8.encode(text))), text);
+    }
+  });
+
   test("the short guide's times with no timestamp are on the panel's clock", () {
     final j = {'title': 'News', 'start': '2026-11-05 20:30:00', 'end': '2026-11-05 21:00:00'};
     final e = EpgEntry.fromXtream(j, serverOffset: const Duration(hours: -5))!;
@@ -493,6 +504,30 @@ http://h/b.ts''')
     );
     expect(m3uGuideUrl('#EXTM3U url-tvg="http://epg/c.xml"\n'), 'http://epg/c.xml');
     expect(m3uGuideUrl('#EXTM3U\n#EXTINF:-1,A\nhttp://a'), isNull);
+  });
+
+  test("catch-up from before a change of hour goes by the hour there was, on a panel in the viewer's zone", () {
+    // Now at UTC+1, and at UTC+2 until a day ago, as in Spain after October's change
+    final change = DateTime.now().subtract(const Duration(days: 1));
+    final s = XtreamSource(server: 'http://host', username: 'u', password: 'p')
+      ..zoneOffset = (at) => Duration(hours: at.isBefore(change) ? 2 : 1);
+    const c = LiveChannel(id: '7', name: 'News', archiveDays: 7);
+    final before = change.toUtc().subtract(const Duration(days: 1)),
+        after = change.toUtc().add(const Duration(hours: 1));
+    String wall(DateTime start) {
+      final m = RegExp(r'/(\d{4}-\d\d-\d\d):(\d\d)-(\d\d)/')
+          .firstMatch(s.catchupUrl(c, start, const Duration(hours: 1))!)!;
+      return '${m[1]}T${m[2]}:${m[3]}';
+    }
+
+    String at(DateTime start, int hours) => start.add(Duration(hours: hours)).toIso8601String().substring(0, 16);
+    for (final known in [null, const Duration(hours: 1)]) {
+      s.serverUtcOffset = known;
+      expect(wall(before), at(before, 2), reason: '$known');
+      expect(wall(after), at(after, 1), reason: '$known');
+    }
+    s.serverUtcOffset = const Duration(hours: -5);
+    expect(wall(before), at(before, -5), reason: 'a panel elsewhere: its own clock');
   });
 
   test('server UTC offset from the login response drives catch-up URLs', () {

@@ -696,6 +696,19 @@ class EpgEntry {
     return EpgEntry(title: _decoded(j['title']) ?? '', description: _decoded(j['description']), start: start, end: end);
   }
 
+  /// Whether [text], decoded from [written], is what was meant. Plain words that only look like
+  /// base64 may give UTF-8 too: of control characters, which no title has ("Film"), or a letter
+  /// among signs ("Kids" gives "*'l").
+  static bool _reads(String text, String written) {
+    if (_control.hasMatch(text)) return false;
+    final signs = _sign.allMatches(text).length;
+    return signs * 2 <= text.length || signs == text.length || !_word.hasMatch(written);
+  }
+
+  static final _control = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]');
+  static final _sign = RegExp(r'[!-/:-@\[-`{-~]');
+  static final _word = RegExp(r'^[A-Za-z][a-z]+$|^[A-Z]+$');
+
   static String? _decoded(Object? v) {
     final s = asStr(v);
     if (s == null) return null;
@@ -707,7 +720,8 @@ class EpgEntry {
       return s;
     }
     try {
-      return utf8.decode(bytes);
+      final text = utf8.decode(bytes);
+      return _reads(text, s) ? text : s;
     } on FormatException {
       // Latin-1 if it reads as text (mostly plain letters, a few accents): plain words that only
       // look like base64 ("News") give bytes that do not

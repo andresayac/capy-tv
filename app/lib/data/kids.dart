@@ -36,10 +36,18 @@ bool isKidsCategory(String name) {
   return !_olderAge.hasMatch(name) && words.any(_categoryWords.contains) && !words.any(_neverCategoryWords.contains);
 }
 
-bool _anyOf(List<String> genres, Set<String> words) => genres.any((g) {
-  final f = looseTitle(g);
-  return words.any(f.contains);
-});
+/// What a title's genres say to a kids profile: one that rules it out, one for children. Worked out
+/// once per text, as a whole catalog has few of them and is gone through for each list shown.
+({bool never, bool forKids}) _genresSay(String? genre) {
+  if (genre == null) return (never: false, forKids: false);
+  if (_genreVerdicts[genre] case final known?) return known;
+  if (_genreVerdicts.length >= 4096) _genreVerdicts.clear(); // some panel writing a new one each time
+  final all = [for (final g in splitGenres(genre)) looseTitle(g)];
+  bool anyOf(Set<String> words) => all.any((g) => words.any(g.contains));
+  return _genreVerdicts[genre] = (never: anyOf(_neverGenres), forKids: anyOf(_genres));
+}
+
+final _genreVerdicts = <String, ({bool never, bool forKids})>{};
 
 /// Whether an age rating, where a provider gives one, is for adults.
 bool isAdultRating(String? rating) {
@@ -73,11 +81,12 @@ bool libraryShows(MediaRef r, CatalogData? data, ContentSource source) {
 /// Whether a kids profile may see [item], a channel, movie or series: from a category for children
 /// or of a genre for them, and in neither case of a genre or age rating that rules it out.
 bool kidsMaySee(Object? item, {required bool inKidsCategory}) {
-  final (genres, rating) = switch (item) {
-    final Movie m => (m.genres, m.ageRating),
-    final Series s => (s.genres, null),
-    _ => (const <String>[], null),
+  final (genre, rating) = switch (item) {
+    final Movie m => (m.genre, m.ageRating),
+    final Series s => (s.genre, null),
+    _ => (null, null),
   };
-  if (_anyOf(genres, _neverGenres) || isAdultRating(rating)) return false;
-  return inKidsCategory || _anyOf(genres, _genres);
+  final genres = _genresSay(genre);
+  if (genres.never || isAdultRating(rating)) return false;
+  return inKidsCategory || genres.forKids;
 }

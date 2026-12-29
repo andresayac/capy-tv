@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'kids.dart';
 import 'library.dart';
 import 'models.dart' show AccountInfo;
@@ -56,7 +54,7 @@ class PlaylistSession {
   /// used), not waited for.
   static Future<ContentSource> fresh(Playlist p, Profile profile, {required String liveFormat}) async {
     final source = await sourceFor(p, profile, liveFormat: liveFormat, refetch: true);
-    if (source case final XtreamSource x) unawaited(x.login().then((_) {}, onError: (Object _) {}));
+    if (source case final XtreamSource x) x.loginInBackground();
     return source;
   }
 

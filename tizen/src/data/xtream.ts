@@ -412,8 +412,11 @@ export class XtreamSource implements ContentSource {
   catchupUrl(c: LiveChannel, start: Date, minutes: number): string | null {
     if (!c.archiveDays) return null;
     const two = (n: number) => (n < 10 ? '0' : '') + n;
-    // Wall-clock time on the server; without a known offset assume the server shares ours
-    const offset = this.serverUtcOffset !== undefined ? this.serverUtcOffset : -start.getTimezoneOffset();
+    // Wall-clock time on the server; without a known offset assume the server shares ours. So too
+    // when its clock says what ours does now: before a change of hour it was then as ours was, and
+    // the offset of its login is today's
+    const server = this.serverUtcOffset;
+    const offset = server === undefined || server === -new Date().getTimezoneOffset() ? -start.getTimezoneOffset() : server;
     const t = new Date(start.getTime() + offset * 60000);
     const s = `${t.getUTCFullYear()}-${two(t.getUTCMonth() + 1)}-${two(t.getUTCDate())}:${two(t.getUTCHours())}-${two(t.getUTCMinutes())}`;
     return `${this.base}/timeshift/${this.u}/${this.p}/${Math.round(minutes)}/${s}/${c.id}.ts`;
@@ -525,7 +528,12 @@ export function decodeBase64(s: string): string {
     return s;
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // Plain words that only look like base64 may give UTF-8 too: of control characters, which no
+    // title has ("Film"), or a letter among signs ("Kids" gives "*'l")
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return s;
+    const signs = (text.match(/[!-/:-@[-`{-~]/g) || []).length;
+    return signs * 2 <= text.length || signs === text.length || !/^[A-Za-z][a-z]+$|^[A-Z]+$/.test(s) ? text : s;
   } catch {
     // Latin-1 if it reads as text: plain words that only look like base64 ("News") give bytes that do not
     let readable = 0;

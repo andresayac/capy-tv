@@ -561,6 +561,37 @@ void main() {
       );
     });
 
+    test("a panel down as its list opens is asked for its clock until it is back, or the list is left", () async {
+      final pauses = XtreamSource.loginPauses;
+      addTearDown(() => XtreamSource.loginPauses = pauses);
+      XtreamSource.loginPauses = const [Duration(milliseconds: 5), Duration(milliseconds: 20)];
+      await names(source());
+      down = true;
+      final s = source();
+      expect(await s.loginOrSaved(), isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(s.allowedFormats, isEmpty);
+      down = false;
+      answer = jsonEncode(_responses['']);
+      for (var i = 0; i < 100 && s.allowedFormats.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(s.allowedFormats, ['m3u8', 'ts']);
+      var asked = requests;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(requests, asked, reason: 'known now: not asked any more');
+
+      down = true;
+      final left = source();
+      expect(await left.loginOrSaved(), isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      left.close();
+      await pumpEventQueue(); // one just asked counts
+      asked = requests;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(requests, asked, reason: 'nobody waits for it');
+    });
+
     test('updating takes neither the panel\'s error nor an empty list instead of the copy there is', () async {
       await names(source());
       answer = '{"user_info": {"auth": 0}}';

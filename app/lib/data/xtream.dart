@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
@@ -94,6 +95,10 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
   /// Server UTC offset learned at login; catch-up URLs use server wall-clock time.
   Duration? serverUtcOffset;
 
+  /// This device's UTC offset at a time, which a change of hour moves.
+  @visibleForTesting
+  Duration Function(DateTime at) zoneOffset = (at) => at.toLocal().timeZoneOffset;
+
   /// How far its guide's times are moved, as the user set it for the playlist (Playlist.guideShift):
   /// a panel whose guide is on the wrong clock.
   Duration guideShift = Duration.zero;
@@ -120,6 +125,9 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
 
   /// Whether [url] is one of this panel's streams.
   bool serves(String url) => url.startsWith('$_root/');
+
+  /// Whether [url] carries this account: two may be on one panel.
+  bool isOfAccount(String url) => url.contains('/$_u/$_p/');
   String get _u => Uri.encodeComponent(username);
   String get _p => Uri.encodeComponent(password);
 
@@ -436,13 +444,37 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
       }
       for (final action in ['get_live_streams', 'get_vod_streams', 'get_series']) {
         if ((await _cacheFile('catalog', '$action.json'))?.existsSync() ?? false) {
-          // Again in the background, for its clock and formats, once the panel is back
-          unawaited(login().then((_) {}, onError: (Object _) {}));
+          loginInBackground();
           return null;
         }
       }
       rethrow;
     }
+  }
+
+  /// How long after a login in the background that failed comes the next one; the last, from then on.
+  @visibleForTesting
+  static var loginPauses = const [Duration(seconds: 15), Duration(minutes: 1), Duration(minutes: 5)];
+
+  Timer? _nextLogin;
+
+  /// Logs in without anyone waiting, for the panel's clock and formats: catch-up and the channels'
+  /// addresses go by them. While the panel is down it is tried again, until it is back or the
+  /// source is closed; a login it refuses is an answer.
+  void loginInBackground([int failed = 0]) {
+    unawaited(
+      login().then(
+        (_) {},
+        onError: (Object e) {
+          final refused =
+              e is SourceException &&
+              const {SourceError.unauthorized, SourceError.inactiveAccount, SourceError.wrongServer}.contains(e.error);
+          if (refused || _closed.isCompleted) return;
+          _nextLogin?.cancel();
+          _nextLogin = Timer(loginPauses[min(failed, loginPauses.length - 1)], () => loginInBackground(failed + 1));
+        },
+      ),
+    );
   }
 
   /// Checks the credentials and returns the account status.
@@ -459,6 +491,7 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
     if (data is! Map<String, dynamic> || data['user_info'] is! Map) {
       throw const SourceException(SourceError.badResponse);
     }
+    _nextLogin?.cancel(); // the panel is back
     if (asInt((data['user_info'] as Map)['auth']) != 1) throw const SourceException(SourceError.unauthorized);
     final info = AccountInfo.fromJson(data);
     serverUtcOffset = info.serverUtcOffset;
@@ -640,8 +673,12 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
   String? catchupUrl(LiveChannel c, DateTime start, Duration duration) {
     if (!c.hasArchive) return null;
     String two(int n) => n.toString().padLeft(2, '0');
-    // Wall-clock time on the server; without a known offset assume the server shares ours
-    final t = start.toUtc().add(serverUtcOffset ?? start.toLocal().timeZoneOffset);
+    // Wall-clock time on the server; without a known offset assume the server shares ours. So too
+    // when its clock says what ours does now: before a change of hour it was then as ours was, and
+    // the offset of its login is today's
+    final here = zoneOffset(start);
+    final server = serverUtcOffset;
+    final t = start.toUtc().add(server == null || server == zoneOffset(DateTime.now()) ? here : server);
     final s = '${t.year}-${two(t.month)}-${two(t.day)}:${two(t.hour)}-${two(t.minute)}';
     // From the minute it starts in, to the end of its last one: a minute cut off is the ending
     final minutes = max(1, ((t.second + duration.inSeconds) / 60).ceil());
@@ -652,6 +689,7 @@ class XtreamSource implements ContentSource, MovieDetails, KidsFilter, Closable,
   @override
   void close() {
     if (!_closed.isCompleted) _closed.complete();
+    _nextLogin?.cancel();
     _http.close();
   }
 }
