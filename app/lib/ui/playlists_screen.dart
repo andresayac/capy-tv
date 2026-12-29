@@ -366,25 +366,28 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
             ),
           ),
         const SizedBox(height: 8),
-        // On a TV the phone is the easy way to type a server and a password
+        // On a TV the phone is the easy way to type a server and a password. Not for a child with no
+        // PIN to ask for: the phone's page also takes every playlist and profile out, or others in.
+        // With no playlist at all, someone has to add one
         Wrap(
           spacing: 12,
           runSpacing: 12,
           children: [
-            for (final phone in isTv ? [true, false] : [false, if (offersCompanion) true])
-              if (list.isEmpty && phone == isTv)
-                PrimaryButton(
-                  autofocus: true,
-                  icon: phone ? Icons.qr_code_rounded : Icons.add_rounded,
-                  label: phone ? l.addFromPhone : l.addPlaylist,
-                  onPressed: phone ? _addFromPhone : _add,
-                )
-              else
-                SecondaryButton(
-                  icon: phone ? Icons.qr_code_rounded : Icons.add_rounded,
-                  label: phone ? l.addFromPhone : l.addPlaylist,
-                  onPressed: phone ? _addFromPhone : _add,
-                ),
+            if (list.isEmpty || !adultActionsHidden)
+              for (final phone in isTv ? [true, false] : [false, if (offersCompanion) true])
+                if (list.isEmpty && phone == isTv)
+                  PrimaryButton(
+                    autofocus: true,
+                    icon: phone ? Icons.qr_code_rounded : Icons.add_rounded,
+                    label: phone ? l.addFromPhone : l.addPlaylist,
+                    onPressed: phone ? _addFromPhone : _add,
+                  )
+                else
+                  SecondaryButton(
+                    icon: phone ? Icons.qr_code_rounded : Icons.add_rounded,
+                    label: phone ? l.addFromPhone : l.addPlaylist,
+                    onPressed: phone ? _addFromPhone : _add,
+                  ),
             if (list.where((p) => p.type != PlaylistType.combined).length >= 2 && !adultActionsHidden)
               SecondaryButton(icon: Icons.layers_outlined, label: l.combinePlaylists, onPressed: _combine),
             if (!adultActionsHidden)
@@ -534,7 +537,14 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
     final x = link == null ? null : Playlist.xtreamLink(link);
     if (x == null || p.type != PlaylistType.xtream || accountRefused(error)) return false;
     if (p.url != x.server || p.username != x.username || p.password != x.password) return false; // changed since
-    final list = Playlist(id: p.id, name: p.name, type: PlaylistType.m3u, url: link!);
+    final list = Playlist(
+      id: p.id,
+      name: p.name,
+      type: PlaylistType.m3u,
+      url: link!,
+      guideShift: p.guideShift,
+      extra: p.extra,
+    );
     try {
       await list.verify();
     } on Object {
@@ -795,7 +805,9 @@ class _CombinePlaylistsScreenState extends State<CombinePlaylistsScreen> {
     while (_chosen.isNotEmpty && _chosen.last.isEmpty) {
       _chosen.removeLast();
     }
-    Navigator.pop(context, Playlist.combine(name: name, members: _chosen, id: widget.initial?.id));
+    final p = Playlist.combine(name: name, members: _chosen, id: widget.initial?.id);
+    // Edited, it keeps what a newer version of the app wrote in it
+    Navigator.pop(context, p.copyWith(extra: widget.initial?.extra, guideShift: widget.initial?.guideShift));
   }
 
   @override

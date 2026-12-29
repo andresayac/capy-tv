@@ -1,20 +1,31 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:iptv_player/data/epg.dart';
 import 'package:iptv_player/data/library.dart';
 import 'package:iptv_player/data/models.dart';
 import 'package:iptv_player/data/playlists.dart';
+import 'package:iptv_player/data/profiles.dart';
 import 'package:iptv_player/data/settings.dart';
 import 'package:iptv_player/data/source.dart';
 import 'package:iptv_player/data/xtream.dart';
 import 'package:iptv_player/device.dart';
 import 'package:iptv_player/l10n/app_localizations.dart';
+import 'package:iptv_player/ui/account_screen.dart';
 import 'package:iptv_player/ui/catalog.dart';
 import 'package:iptv_player/ui/common.dart';
 import 'package:iptv_player/ui/detail_screens.dart';
 import 'package:iptv_player/ui/home_screen.dart';
+import 'package:iptv_player/ui/playlists_screen.dart';
+import 'package:iptv_player/ui/profiles_screen.dart';
+import 'package:iptv_player/ui/remote_keys.dart';
+import 'package:iptv_player/ui/remote_text_field.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeSource implements ContentSource {
@@ -122,6 +133,19 @@ Widget app(Widget home, {Locale locale = const Locale('en')}) => SettingsScope(
     home: home,
   ),
 );
+
+/// The device's playlists: M3U lists named [ids], read anew.
+Future<void> keepPlaylists(WidgetTester t, List<String> ids) async {
+  FlutterSecureStorage.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({
+    'playlists': jsonEncode([
+      for (final id in ids) {'id': id, 'name': id, 'type': 'm3u', 'url': 'http://lists.example/$id.m3u'},
+    ]),
+  });
+  await t.runAsync(pumpEventQueue); // a screen shown before is done reading
+  PlaylistStore.instance.reset();
+  await t.runAsync(PlaylistStore.instance.load);
+}
 
 const playlist = Playlist(id: 'p', name: 'My provider', type: PlaylistType.xtream, url: 'http://x', username: 'u');
 
@@ -346,5 +370,184 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getRect(find.text('Settings')).left, rail, reason: 'not opened over the content');
     expect(t.getRect(find.text('Settings')).bottom, settings.bottom);
+  });
+
+  testWidgets('on a TV, Settings starts on the account, in sight, and Up comes back to it', (t) async {
+    isTv = true;
+    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
+    addTearDown(() {
+      isTv = false;
+      FocusManager.instance.highlightStrategy = FocusHighlightStrategy.automatic;
+    });
+    t.view.physicalSize = const Size(1920, 1080);
+    t.view.devicePixelRatio = 2;
+    addTearDown(t.view.reset);
+    final account = AccountInfo(
+      status: 'Active',
+      expires: DateTime(2030),
+      maxConnections: 2,
+      activeConnections: 0,
+      formats: const ['ts', 'm3u8'],
+      serverTimezone: 'Europe/Madrid',
+    );
+    await t.pumpWidget(
+      app(
+        Shortcuts(
+          shortcuts: tvShortcuts,
+          child: Actions(
+            actions: {DirectionalFocusIntent: ScrollWhenStuckAction()},
+            child: AccountScreen(playlist: playlist, account: account, onSwitchPlaylist: () {}),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final status = find.text('Status');
+    bool focused() => status.evaluate().isNotEmpty && Focus.of(t.element(status)).hasPrimaryFocus;
+    expect(focused(), isTrue);
+    expect(status.hitTestable(), findsOneWidget);
+
+    for (var i = 0; i < 6; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+    }
+    expect(focused(), isFalse);
+    expect(status.hitTestable(), findsNothing, reason: 'down the settings');
+    for (var i = 0; i < 6; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+    }
+    expect(focused(), isTrue);
+    expect(status.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('in Spanish, a setting that is off says "No", not the word for subtitles', (t) async {
+    t.view.physicalSize = const Size(800, 3000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await settings.set(screensaverMinutes: 0);
+    await t.pumpWidget(
+      app(
+        AccountScreen(playlist: playlist, onSwitchPlaylist: () {}),
+        locale: const Locale('es'),
+      ),
+    );
+    await t.pumpAndSettle();
+    final saver = find.ancestor(of: find.text('Protector de pantalla'), matching: find.byType(Focusable));
+    expect(find.descendant(of: saver, matching: find.text('No')), findsOneWidget);
+    expect(find.text('Desactivados'), findsNothing);
+  });
+
+  testWidgets('a kids profile with no PIN is not offered to add playlists, but for the first one', (t) async {
+    final store = ProfileStore.instance;
+    await t.runAsync(() async {
+      await store.load();
+      await store.select((await store.add('Leo', kids: true)).id);
+    });
+    await keepPlaylists(t, const []);
+    addTearDown(() async {
+      SharedPreferences.setMockInitialValues({});
+      await store.load();
+    });
+    expect(adultActionsHidden, isTrue);
+    await t.pumpWidget(app(const PlaylistsScreen()));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Add playlist'), findsOneWidget, reason: 'a new device has to start somewhere');
+
+    // Two, so that neither opens by itself
+    await t.pumpWidget(const SizedBox());
+    await keepPlaylists(t, ['a', 'b']);
+    await t.pumpWidget(app(const PlaylistsScreen()));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('a'), findsOneWidget);
+    expect(find.text('Add playlist'), findsNothing);
+    expect(find.text('Use your phone'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets("a provider's link saved as an M3U list keeps the guide's time and what it does not know", (t) async {
+    t.view.physicalSize = const Size(800, 1600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    Playlist? saved;
+    await t.pumpWidget(
+      app(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => saved = await Navigator.of(context).push<Playlist>(
+              MaterialPageRoute(
+                builder: (_) => const AddPlaylistScreen(
+                  initial: Playlist(
+                    id: 'p',
+                    name: 'Mine',
+                    type: PlaylistType.m3u,
+                    url: 'http://old.example/list.m3u',
+                    guideShift: 120,
+                    extra: {'later': 1},
+                  ),
+                ),
+              ),
+            ),
+            child: const Text('Edit'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Edit'));
+    await t.pumpAndSettle();
+    const link = 'http://tv.example/get.php?username=ana&password=secret&type=m3u_plus';
+    await t.enterText(find.widgetWithText(RemoteTextFormField, 'http://old.example/list.m3u'), link);
+    await t.pumpAndSettle();
+    // The panel's API is closed; the list itself comes
+    final client = MockClient(
+      (req) async => req.url.path == '/get.php'
+          ? http.Response('#EXTM3U\n#EXTINF:-1,One\nhttp://tv.example/1.ts\n', 200)
+          : http.Response('', 404),
+    );
+    await t.runAsync(
+      () => http.runWithClient(() async {
+        await t.tap(find.text('Save'));
+        for (var i = 0; i < 100 && saved == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await t.pump();
+        }
+      }, () => client),
+    );
+    expect(saved?.type, PlaylistType.m3u);
+    expect(saved?.url, link);
+    expect(saved?.id, 'p');
+    expect(saved?.guideShift, 120);
+    expect(saved?.extra, {'later': 1});
+  });
+
+  testWidgets('a combined playlist edited keeps what this version does not know', (t) async {
+    await keepPlaylists(t, ['a', 'b']);
+    Playlist? saved;
+    const both = Playlist(
+      id: 'c',
+      name: 'Both',
+      type: PlaylistType.combined,
+      url: '',
+      members: ['a', 'b'],
+      extra: {'later': 1},
+    );
+    await t.pumpWidget(
+      app(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () async =>
+                saved = await Navigator.of(context)
+                    .push<Playlist>(MaterialPageRoute(builder: (_) => const CombinePlaylistsScreen(initial: both))),
+            child: const Text('Edit'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Edit'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(saved?.members, ['a', 'b']);
+    expect(saved?.extra, {'later': 1});
   });
 }

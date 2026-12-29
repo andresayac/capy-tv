@@ -195,12 +195,12 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String listPartsMissing(String names) {
-    return '$names no respondió: las listas siguen como estaban.';
+    return 'Sin respuesta de $names: las listas siguen como estaban.';
   }
 
   @override
   String listPartsNotIn(String names) {
-    return '$names no respondió: sus títulos y canales faltan por ahora.';
+    return 'Sin respuesta de $names: sus títulos y canales faltan por ahora.';
   }
 
   @override
@@ -1869,7 +1869,8 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String timeLeftToday(int n) {
-    return 'Quedan $n min por hoy';
+    String _temp0 = intl.Intl.pluralLogic(n, locale: localeName, other: 'Quedan $n min', one: 'Queda 1 min');
+    return '$_temp0 por hoy';
   }
 
   @override

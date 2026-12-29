@@ -29,4 +29,10 @@ void main() {
     final named = Episode.fromJson({'id': '2', 'episode_num': 4, 'title': 'Show - S01E04 - The Trip'}, 1);
     expect(episodeName(named, 'Show'), 'The Trip');
   });
+
+  test('in Spanish, one minute is one and two providers are two', () {
+    expect(es.timeLeftToday(1), 'Queda 1 min por hoy');
+    expect(es.timeLeftToday(5), 'Quedan 5 min por hoy');
+    expect(es.listPartsMissing('A, B'), 'Sin respuesta de A, B: las listas siguen como estaban.');
+  });
 }

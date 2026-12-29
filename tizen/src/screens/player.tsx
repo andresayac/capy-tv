@@ -1739,7 +1739,7 @@ function SpeedPanel({ done }: { done: () => void }) {
 // ---------------------------------------------------------------------------
 
 function sleepLabel(minutes: SleepMinutes): string {
-  if (minutes === 0) return t('off');
+  if (minutes === 0) return t('settingOff');
   if (minutes === 120) return '2 h';
   return t('minutes', { n: minutes });
 }

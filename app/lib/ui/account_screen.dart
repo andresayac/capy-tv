@@ -244,6 +244,21 @@ class _WorkingState extends State<_Working> {
   );
 }
 
+/// Settings' first panel, on the account. With a remote it is a stop, and where it starts: with
+/// none on it, the page opened with the focus on a setting below the screen's edge, and once down
+/// the list there was no way back up to it.
+class _AboutAccount extends StatelessWidget {
+  const _AboutAccount({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = Panel(padding: const EdgeInsets.all(20), child: child);
+    return isTv ? Focusable(autofocus: true, radius: AppRadius.panel, scale: 1, onTap: null, child: panel) : panel;
+  }
+}
+
 /// Account status plus app settings.
 class AccountScreen extends StatelessWidget {
   const AccountScreen({
@@ -356,7 +371,7 @@ class AccountScreen extends StatelessWidget {
       options: options,
       text: text,
       onChanged: onChanged,
-      autofocus: autofocus, // the first setting, so a remote starts on the page
+      autofocus: autofocus, // the first setting, so a keyboard starts on the page
     );
 
     return PosterBackdrop(
@@ -368,8 +383,7 @@ class AccountScreen extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
               children: [
-                Panel(
-                  padding: const EdgeInsets.all(20),
+                _AboutAccount(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -448,7 +462,7 @@ class AccountScreen extends StatelessWidget {
                   child: Column(
                     children: [
                       choice<String>(
-                        autofocus: true,
+                        autofocus: !isTv, // there on the account, above
                         label: l.appLanguage,
                         value: settings.language,
                         // Each in its own words: whoever cannot read this one finds theirs
@@ -521,7 +535,7 @@ class AccountScreen extends StatelessWidget {
                         label: l.screensaver,
                         value: settings.screensaverMinutes,
                         options: {0, 2, 5, 10, 15, settings.screensaverMinutes}.toList()..sort(),
-                        text: (m) => m == 0 ? l.off : l.minutesIdle(m),
+                        text: (m) => m == 0 ? l.settingOff : l.minutesIdle(m),
                         onChanged: (m) => settings.set(screensaverMinutes: m),
                       ),
                       choice<String>(
@@ -565,7 +579,7 @@ class AccountScreen extends StatelessWidget {
                           label: l.backgroundPlay,
                           value: settings.backgroundPlay,
                           options: const [false, true],
-                          text: (v) => v ? l.settingOn : l.off,
+                          text: (v) => v ? l.settingOn : l.settingOff,
                           onChanged: (v) => settings.set(backgroundPlay: v),
                         ),
                       // What only matters when something does not play: last, apart from the everyday

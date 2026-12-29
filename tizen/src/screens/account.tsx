@@ -203,7 +203,7 @@ export function AccountScreen() {
                   label={t('screensaver')}
                   value={minutes}
                   options={[0, 2, 5, 10, 15].concat([0, 2, 5, 10, 15].indexOf(minutes) < 0 ? [minutes] : []).sort((x, y) => x - y)}
-                  text={(m) => (m === 0 ? t('off') : t('minutesIdle', { minutes: m }))}
+                  text={(m) => (m === 0 ? t('settingOff') : t('minutesIdle', { minutes: m }))}
                   onChange={(m) => settings.set({ screensaverMinutes: m })}
                 />
                 <Choice
