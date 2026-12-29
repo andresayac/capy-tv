@@ -453,6 +453,28 @@ void main() {
     expect(choice('+3 dB').selected, isTrue);
   });
 
+  testWidgets('the decoder changed before a film started opens it where it was left', (t) async {
+    await _library.record(
+      MediaRef.movie(_film),
+      position: const Duration(minutes: 40),
+      duration: const Duration(hours: 2),
+    );
+    final fresh = FakePlayer();
+    await _play(
+      t,
+      [film],
+      player: FakePlayer(loads: (_) => true),
+      next: () => fresh,
+    );
+    await t.tap(find.byIcon(Icons.settings_outlined));
+    await _wait(t, const Duration(seconds: 2));
+    await t.scrollUntilVisible(find.text('Software'), 200, scrollable: find.byType(Scrollable).last);
+    final software = find.ancestor(of: find.text('Software'), matching: find.byType(Focusable)).first;
+    t.widget<Focusable>(software).onTap!();
+    await _wait(t, const Duration(seconds: 3));
+    expect(fresh.opened.single.start, const Duration(minutes: 40));
+  });
+
   group('with a panel open over the player, the remote stays in it', () {
     bool inFront() => ModalRoute.of(FocusManager.instance.primaryFocus!.context!)!.isCurrent;
 
@@ -545,6 +567,22 @@ void main() {
       await _wait(t, const Duration(seconds: 1));
       expect(fake.opened.last.uri, 'http://b5.example/5.mkv');
       await _wait(t, const Duration(seconds: 3)); // what it noted of the stream gets saved
+    });
+
+    testWidgets('a film left just as it opens does not play over the launcher', (t) async {
+      final fake = await _play(
+        t,
+        [film],
+        player: FakePlayer(
+          loads: (_) {
+            leave(); // the player says it plays only after this
+            return true;
+          },
+        ),
+      );
+      await t.pump();
+      expect(fake.opened, hasLength(1));
+      expect(fake.state.playing, isFalse);
     });
 
     testWidgets('a film paused as it loads is not given up on until it is let play', (t) async {

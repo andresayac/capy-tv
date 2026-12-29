@@ -414,7 +414,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _paused = pausing;
     _poke();
     if (pausing) unawaited(_saveProgress(quiet: true));
-    if (!pausing && !_started) _watch();
+    if (!pausing && !_started && mounted) _watch();
     // Playing again after another app took the sound: it is ours again
     if (!pausing && user && mounted && !_background) unawaited(AudioGuard.hold(_onSound));
   }
@@ -720,13 +720,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (session == _session) _opening = false;
       return; // the time ran out, or another came
     }
+    _behind = Duration.zero;
+    await _textSubtitlesAgain(player);
     // The app was left meanwhile: once back. Until then what the player has is still the last one's
     if (_away) {
       _due = (from: from);
       return;
     }
-    _behind = Duration.zero;
-    await _textSubtitlesAgain(player);
     final ref = item.ref;
     final saved = ref == null ? null : widget.library?.entry(ref);
     // Where another device left it only until it has started there: from then on, where it was left
@@ -748,6 +748,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     _handed = true;
     await player.open(_mediaFor(stream, start: opensThere ? resume : null));
     if (session != _session) return;
+    // The app was left as mpv took it: the video widget found nothing playing yet to pause (a channel
+    // is stopped, see [_letGoOfLive])
+    if (_away && !item.isLive && player.state.playing) unawaited(player.pause());
     // A file in a browser's movi reads its head and probes it before the first frame, which took
     // up to half a minute through a proxy: more time before it counts as not starting. Not a
     // channel's .ts, which starts with what is on now
@@ -1413,7 +1416,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (hardware == widget.engine.hardware || _decoderBusy) return widget.engine.hardware;
     _autoSoftware = auto && !hardware;
     final item = _item;
-    final at = _resuming ? null : player.state.position; // not there yet: where it was left
+    // Not there yet (the player may still be at the last title's place): where it was left
+    final at = _started && !_resuming ? player.state.position : null;
     await _replacePlayer(hardware: hardware);
     if (!mounted) return widget.engine.hardware;
     final same = item == _item; // else another title came meanwhile, with its own place
