@@ -64,6 +64,8 @@ wanted=$(printf '%s\n' "${VERSIONS[@]}")
 if [ "$(cat "$sources" 2>/dev/null || true)" != "$wanted" ]; then
   rm -rf deps prefix "$sources"
   ./download.sh
+  # Those it goes on without when they fail
+  ls -d deps/{libogg,libvorbis,mpv,fftools_ffi,media-kit-android-helper} >/dev/null
   printf '%s\n' "$wanted" >"$sources"
 fi
 
