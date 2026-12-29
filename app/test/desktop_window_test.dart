@@ -184,13 +184,17 @@ void main() {
     expect(kept(), '200.0,0.0,960.0,1040.0');
     expect(desktop.calls.last, 'close');
 
+    desktop.window = const Rect.fromLTWH(300, 0, 960, 1040); // or Alt+F4
+    expect(await w.didRequestAppExit(), AppExitResponse.exit);
+    expect(kept(), '300.0,0.0,960.0,1040.0');
+
     // Minimized, it loses the focus too, and Windows says it is far off every screen
     desktop
       ..minimized = true
       ..window = const Rect.fromLTWH(-32000, -32000, 160, 28);
     w.onWindowEvent('blur');
     await t.pump(const Duration(seconds: 1));
-    expect(kept(), '200.0,0.0,960.0,1040.0');
+    expect(kept(), '300.0,0.0,960.0,1040.0');
   });
 
   group('closing while something records', () {

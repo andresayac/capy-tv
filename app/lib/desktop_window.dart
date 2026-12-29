@@ -70,8 +70,7 @@ class DesktopWindow with WindowListener, WidgetsBindingObserver {
   /// Closes the window, once [confirmClose] agrees while [guardClose] holds it. Where it is goes
   /// first: sent to another screen with the keyboard a moment ago, nothing has said so yet.
   Future<void> close() async {
-    _saving?.cancel();
-    await _save();
+    await _saveNow();
     await windowManager.close();
   }
 
@@ -102,10 +101,13 @@ class DesktopWindow with WindowListener, WidgetsBindingObserver {
     if (await _mayClose()) await windowManager.destroy();
   }
 
-  /// Quitting without closing the window (Cmd+Q on a Mac) asks too.
+  /// Quitting without closing the window (Cmd+Q on a Mac) asks too. On Windows Flutter asks this of
+  /// every close, Alt+F4 included, before the window hears of it: where it is is kept here too.
   @override
-  Future<AppExitResponse> didRequestAppExit() async =>
-      await _mayClose() ? AppExitResponse.exit : AppExitResponse.cancel;
+  Future<AppExitResponse> didRequestAppExit() async {
+    await _saveNow();
+    return await _mayClose() ? AppExitResponse.exit : AppExitResponse.cancel;
+  }
 
   /// What [confirmClose] says while [guardClose] holds the window. Asked once: closing it again
   /// with the question on screen changes nothing.
@@ -301,6 +303,11 @@ class DesktopWindow with WindowListener, WidgetsBindingObserver {
     _saving = Timer(const Duration(milliseconds: 600), () => unawaited(_save()));
   }
 
+  Future<void> _saveNow() {
+    _saving?.cancel();
+    return _save();
+  }
+
   Timer? _saving;
 
   /// Whether [restore] has read where it was: before, there is nothing worth keeping over that.
@@ -342,11 +349,13 @@ class DesktopWindow with WindowListener, WidgetsBindingObserver {
       if (await windowManager.isMinimized()) return; // off every screen meanwhile
       final prefs = await SharedPreferences.getInstance();
       final isMaximized = await windowManager.isMaximized();
-      await prefs.setBool(_maximizedKey, isMaximized);
+      // Only what changed: each write is the whole file, and this comes with every loss of the focus
+      if (prefs.getBool(_maximizedKey) != isMaximized) await prefs.setBool(_maximizedKey, isMaximized);
       // Maximized, what it goes back to is kept from before
       if (isMaximized) return;
       final b = await _pixels();
-      await prefs.setString(_pixelsKey, [b.left, b.top, b.width, b.height].join(','));
+      final place = [b.left, b.top, b.width, b.height].join(',');
+      if (prefs.getString(_pixelsKey) != place) await prefs.setString(_pixelsKey, place);
     } on Object catch (e) {
       debugPrint('window: save: $e');
     }
