@@ -316,15 +316,24 @@ class SyncService extends Notifier {
       // Another account under this email (deleted and created again): join it afresh
       this.state = new SyncState();
       this.state.epoch = at.epoch;
+      this.state.generation = at.generation;
       return true;
     }
     this.state.epoch = at.epoch;
-    if (at.rev < this.state.rev) {
-      // The server lost changes (restored from a backup): everything goes to it again
+    const restored = this.restored(at);
+    if (at.generation) this.state.generation = at.generation;
+    if (at.rev < this.state.rev || restored) {
+      // The server lost changes (restored from a backup): everything goes to it again. Its revisions
+      // tell only while they are behind: once others wrote enough, the generation does
       this.state.rebase();
       return true;
     }
     return false;
+  }
+
+  /** Whether the server is another generation than the one noted: restored from a backup since. */
+  private restored(at: Revision): boolean {
+    return !!at.generation && this.state.generation !== null && at.generation !== this.state.generation;
   }
 
   // Running
@@ -344,6 +353,7 @@ class SyncService extends Notifier {
 
   /** Starts listening for changes here and elsewhere; completes after the first sync. */
   private begin(): Promise<void> {
+    this.reread = true;
     this.askForAi();
     const changed = () => this.changed();
     this.unlisten.push(playlistStore.listen(changed), profileStore.listen(changed));
@@ -502,7 +512,7 @@ class SyncService extends Notifier {
     this.checked = Date.now();
     try {
       const { at } = await client.items(this.state.rev);
-      if (client === this.client && at.rev !== this.state.rev) await this.syncNow();
+      if (client === this.client && (at.rev !== this.state.rev || this.restored(at))) await this.syncNow();
     } catch {
       if (client === this.client) await this.syncNow(); // which says what went wrong
     }
@@ -621,18 +631,29 @@ class SyncService extends Notifier {
   /** The playlists of the account the last pull had no room to store here, by sync id. */
   private unstored: Record<string, true> = {};
 
+  /**
+   * Whether the next pull goes once more from the first item that did not open, if any: this version
+   * may open it. Once as the app starts, not at every sync, as one that is damaged never will.
+   */
+  private reread = false;
+
   /** Fetches what changed elsewhere. Returns the account's revision then, which push writes on top of. */
   private async pull(client: SyncClient, keys: SyncKeys): Promise<number> {
-    let changes = await client.items(this.state.rev);
+    let since = this.reread && this.state.unread !== null ? Math.min(this.state.rev, this.state.unread) : this.state.rev;
+    let changes = await client.items(since);
     if (this.check(changes.at)) {
-      changes = await client.items(0);
+      since = 0;
+      changes = await client.items(since);
       this.again = true; // and look at what is here again, against the new start
     }
+    this.reread = false;
     const playlists: Json[] = [];
     const libraries: Json[] = [];
     const casts: Json[] = [];
     let profiles: Json | null = null;
     const deleted: Record<string, true> = {};
+    // The one that did not open is among these, if it is still so
+    if (this.state.unread !== null && since <= this.state.unread) this.state.unread = null;
     for (const item of changes.items) {
       if (item.payload === null) {
         deleted[item.id] = true;
@@ -648,6 +669,8 @@ class SyncService extends Notifier {
         else (key.indexOf('playlist/') === 0 ? playlists : libraries).push(envelope);
       } catch (e) {
         log(`sync: skipped an item that does not open: ${e}`);
+        // They come oldest first: asked for again from before the first one when the app starts
+        if (this.state.unread === null) this.state.unread = item.rev ? item.rev - 1 : since;
       }
     }
     // The server no longer has these libraries: one whose profile or playlist is still here (changed
@@ -656,11 +679,14 @@ class SyncService extends Notifier {
       if (deleted[keys.itemId(`library/${id}`)]) delete this.state.libraries[id];
     }
     // Playlists that are here under their own id first, so those found by provider account
-    // (when joining) cannot take their place
+    // (when joining) cannot take their place. Combined ones after all the others: by then the ones
+    // they join are here, whatever their id on this TV
     const here: Record<string, true> = {};
     for (const p of playlistStore.playlists) here[this.syncId(p)] = true;
     const id = (e: Json) => (e.key as string).slice((e.key as string).indexOf('/') + 1);
-    const ordered = playlists.filter((e) => here[id(e)]).concat(playlists.filter((e) => !here[id(e)]));
+    const place = (e: Json) => (((e.data || {}) as Json).type === 'combined' ? 2 : 0) + (here[id(e)] ? 0 : 1);
+    // One place after another: sort() in old Chromiums mixes up the ones that are equal
+    const ordered = ([] as Json[]).concat(...[0, 1, 2, 3].map((n) => playlists.filter((e) => place(e) === n)));
     this.applying = true;
     this.unstored = {};
     try {
@@ -682,6 +708,7 @@ class SyncService extends Notifier {
         });
       }
       for (const e of ordered) each('a playlist', () => this.applyPlaylist(keys, id(e), e));
+      each('the lists of combined playlists', () => this.mendMembers());
       for (const e of libraries) each('a library', () => this.applyLibrary(keys, id(e), e.data as Json));
     } finally {
       this.applying = false;
@@ -730,6 +757,20 @@ class SyncService extends Notifier {
     if (!playlist) return;
     this.castLast = which;
     castRequest.put({ playlistId: playlist.id, ref: data.ref as MediaRef, position: (data.position as number) || 0, from: String(data.from), at });
+  }
+
+  /**
+   * Combined playlists that came before one they join was known here (or were saved so by an earlier
+   * version) name it by its sync id, which no playlist here has: by its id here from now on. The
+   * account keeps them as they are.
+   */
+  private mendMembers(): void {
+    const list = playlistStore.playlists;
+    for (const p of list) {
+      // Every place stays, the empty ones too: ids saved in favorites and history carry them
+      const members = p.members.map((m) => (list.some((x) => x.id === m) ? m : (list.filter((x) => this.syncId(x) === m)[0] || { id: m }).id));
+      if (members.some((m, i) => m !== p.members[i])) playlistStore.update({ ...p, members });
+    }
   }
 
   private applyPlaylist(keys: SyncKeys, id: string, e: Json): void {
@@ -972,7 +1013,9 @@ const sent = (k: Known): Known => knownJson({ at: k.at, fp: k.fp, deleted: k.del
 /** Saved as the Flutter app saves it ("sync.state"), so the shapes stay one. */
 class SyncState {
   epoch = 0; // which account, among those that had this email
+  generation: string | null = null; // the server's, as last seen: another one once it was restored from a backup
   rev = 0; // the account's revision this TV has caught up with
+  unread: number | null = null; // the revision before the first item that did not open, if any
   joined = false; // synced with the account at least once
   playlists: Record<string, Known> = {}; // by sync id
   libraries: Record<string, string> = {}; // by sync id[@profile]: fingerprint of what the server has
@@ -986,6 +1029,8 @@ class SyncState {
       if (!j || j.v !== VERSION) return s; // older: join again
       s.epoch = j.epoch;
       s.rev = j.rev;
+      if (typeof j.generation === 'string') s.generation = j.generation;
+      if (typeof j.unread === 'number') s.unread = j.unread;
       s.joined = j.joined === true;
       for (const k of Object.keys(j.playlists)) s.playlists[k] = knownJson(j.playlists[k]);
       s.libraries = { ...j.libraries };
@@ -1009,6 +1054,8 @@ class SyncState {
     const playlists: Record<string, Known> = {};
     for (const k of Object.keys(this.playlists)) playlists[k] = knownJson(this.playlists[k]);
     const j: Json = { v: VERSION, epoch: this.epoch, rev: this.rev, joined: this.joined, playlists, libraries: this.libraries };
+    if (this.generation !== null) j.generation = this.generation;
+    if (this.unread !== null) j.unread = this.unread;
     if (this.profiles !== null) j.profiles = this.profiles;
     j.ids = this.ids;
     return j;

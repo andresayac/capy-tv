@@ -29,6 +29,7 @@ export class SyncException extends Error {
 export interface RemoteItem {
   id: string;
   payload: string | null;
+  rev?: number; // the account's when it was written, on those that come from the server
 }
 
 /** A device signed in to the account. */
@@ -39,10 +40,15 @@ export interface Device {
   current: boolean;
 }
 
-/** Where an account stands: its latest revision, and its epoch (which account under that email). */
+/**
+ * Where an account stands: its latest revision, and its epoch (which account under that email). And
+ * the server's generation, another one once it was restored from a backup; null from an older
+ * server, which does not say.
+ */
 export interface Revision {
   rev: number;
   epoch: number;
+  generation: string | null;
 }
 
 const TIMEOUT = 20000;
@@ -100,7 +106,7 @@ export class SyncClient {
     const j = await this.call('POST', 'v1/accounts', body);
     if (!isSession(j)) throw new SyncException('server'); // a 200 that is no account
     this.token = j.token as string;
-    return { rev: j.rev as number, epoch: j.epoch as number };
+    return revisionOf(j);
   }
 
   /**
@@ -113,7 +119,7 @@ export class SyncClient {
     const j = await this.call('POST', 'v1/sessions', body);
     if (!isSession(j)) throw new SyncException('server'); // a 200 that is no session
     this.token = j.token as string;
-    return { at: { rev: j.rev as number, epoch: j.epoch as number }, keys: (j.keys as string) || '' };
+    return { at: revisionOf(j), keys: (j.keys as string) || '' };
   }
 
   /**
@@ -158,8 +164,8 @@ export class SyncClient {
   async items(since: number): Promise<{ at: Revision; items: RemoteItem[] }> {
     const j = await this.call('GET', `v1/items?since=${since}`);
     return {
-      at: { rev: j.rev as number, epoch: j.epoch as number },
-      items: (j.items as Json[]).map((i) => ({ id: i.id as string, payload: i.deleted === true ? null : (i.payload as string) })),
+      at: revisionOf(j),
+      items: (j.items as Json[]).map((i) => ({ id: i.id as string, payload: i.deleted === true ? null : (i.payload as string), rev: i.rev as number })),
     };
   }
 
@@ -240,6 +246,10 @@ export class SyncClient {
 /** Whether [j] is what signing in or up answers: a token, and where the account stands. */
 function isSession(j: Json): boolean {
   return typeof j.token === 'string' && typeof j.rev === 'number' && typeof j.epoch === 'number';
+}
+
+function revisionOf(j: Json): Revision {
+  return { rev: j.rev as number, epoch: j.epoch as number, generation: typeof j.generation === 'string' && j.generation ? j.generation : null };
 }
 
 function problemOf(status: number, body: string, signingIn: boolean): SyncProblem {

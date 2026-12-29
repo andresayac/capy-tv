@@ -341,12 +341,16 @@ await section(async () => {
 await section(async () => {
   const { syncService: sync, playlistStore, castRequest } = app;
   // The account as the server keeps it, open: no sealing here
-  const account = { rev: 1, items: {}, puts: 0 };
+  const account = { rev: 1, items: {}, puts: 0, asked: 0 };
   const keys = { open: (_, p) => p, seal: (_, e) => JSON.parse(JSON.stringify(e)), itemId: (k) => k, fingerprint: (x) => `fp:${x}` };
   const client = {
     server: 'http://sync/',
     clockAhead: null,
-    items: async (since) => ({ at: { rev: account.rev, epoch: 1 }, items: Object.keys(account.items).filter((id) => account.items[id].rev > since).map((id) => ({ id, payload: account.items[id].payload })) }),
+    items: async (since) => {
+      account.asked = since;
+      const items = Object.keys(account.items).map((id) => ({ id, ...account.items[id] })).filter((i) => i.rev > since);
+      return { at: { rev: account.rev, epoch: 1, generation: account.generation || null }, items: items.sort((a, b) => a.rev - b.rev) };
+    },
     put: async (items, base) => {
       if (base !== undefined && base !== account.rev) throw new Error('stale');
       account.puts++;
@@ -427,6 +431,82 @@ await section(async () => {
   await run();
   check('a profile that survives its deletion has its library in the account again', [there, !!account.items[key].payload], [true, true]);
 
+  // The server restored from a backup, and written to by others until it was past what this TV had seen
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const m3u = (id, name) => ({ id, name, type: 'm3u', url: `http://lists.test/${id}`, username: '', password: '', members: [] });
+  account.generation = 'one';
+  await run();
+  check("the server's first generation is only noted", [account.asked === account.rev, account.puts - sentBefore, sync.state.generation], [true, 2, 'one']);
+  playlist('Third', Date.now(), 'ghi');
+  await run();
+  const backup = copy({ rev: account.rev, items: account.items });
+  const had = names();
+  playlistStore.add(m3u('new', 'Added since'));
+  playlistStore.remove(playlistStore.playlists.filter((p) => p.id === 'ghi')[0]);
+  app.Library.load('def', 'main').toggleFavorite({ kind: 'live', id: '7', title: 'Sports' });
+  await run();
+  const { rev: seenRev } = sync.state;
+  Object.assign(account, copy(backup), { generation: 'two' });
+  const last = { at: Date.now(), data: m3u('late', 'From the phone') };
+  elsewhere('playlist/late', last);
+  account.rev = seenRev + 10;
+  store['sync.state'] = JSON.stringify(sync.state.toJson());
+  sync.state = sync.state.constructor.fromJson(store['sync.state']); // the TV was off meanwhile
+  await run();
+  const inAccount = () => ['ghi', 'new', 'late'].map((id) => (account.items[`playlist/${id}`] || { payload: {} }).payload).map((e) => (e.deleted ? 'deleted' : e.data && e.data.name));
+  check('restored: what others wrote since is here, and what was removed is not back', [had.includes('Third'), names()], [true, ['First, renamed', 'Second', 'Added since', 'From the phone']]);
+  check('and the server has again what it lost, the removal too', [inAccount(), !!(account.items['library/def'] || {}).payload], [['deleted', 'Added since', 'From the phone'], true]);
+  const settled = account.puts;
+  await run();
+  account.generation = null; // an older server put back for a while, which does not say
+  await run();
+  account.generation = 'two';
+  await run();
+  check('once', [account.puts - settled, account.asked === account.rev], [0, true]);
+
+  // A combined playlist that came before one it joins, which is here under an id of its own
+  sync.state.ids.def = 'far';
+  sync.state.playlists.far = sync.state.playlists.def;
+  delete sync.state.playlists.def;
+  elsewhere('playlist/both', { at: 5000, data: { ...m3u('both', 'Both'), type: 'combined', url: '', members: ['', 'far', 'abc'] } });
+  await run();
+  const both = () => playlistStore.playlists.filter((p) => p.id === 'both')[0];
+  check('its members are the ones here', both().members, ['', 'def', 'abc']);
+  playlistStore.update({ ...both(), members: ['', 'far', 'abc'] }); // as an earlier version left it
+  const mending = account.puts;
+  await run();
+  check('one an earlier version left is put right, and the account keeps its own', [both().members, account.puts - mending, account.items['playlist/both'].payload.data.members], [['', 'def', 'abc'], 0, ['', 'far', 'abc']]);
+
+  // An item that does not open: the rest goes on, and it is asked for again when the app starts
+  const open = keys.open;
+  let broken = true;
+  keys.open = (id, p) => {
+    if (broken && id === 'playlist/odd') throw new Error('does not open');
+    return p;
+  };
+  elsewhere('playlist/odd', { at: 6000, data: m3u('odd', 'Odd') });
+  const oddRev = account.rev;
+  elsewhere('playlist/even', { at: 6000, data: m3u('even', 'Even') });
+  await run();
+  await run();
+  check('the rest comes, and it is not asked for at every sync', [names().slice(-1), sync._status, account.asked, sync.state.unread], [['Even'], 'synced', oddRev + 1, oddRev - 1]);
+  const start = async () => {
+    sync.state = sync.state.constructor.fromJson(JSON.stringify(sync.state.toJson()));
+    sync.connect = sync.poll = () => {};
+    console.log = () => {};
+    await sync.begin();
+    clearTimeout(sync.debounce);
+    clearTimeout(sync.lazy);
+    console.log = quiet;
+  };
+  client.aiModel = async () => null;
+  await start();
+  check('at the next start it is, still damaged', [account.asked, sync.state.unread, names().includes('Odd')], [oddRev - 1, oddRev - 1, false]);
+  broken = false;
+  await start();
+  check('and once it opens, it is here', [names().includes('Odd'), sync.state.unread, sync.state.rev === account.rev], [true, null, true]);
+  keys.open = open;
+
   // "Send to", from devices whose clocks differ
   const minute = 60000;
   let n = 0;
@@ -453,6 +533,30 @@ await section(async () => {
   const real = new app.SyncClient('http://sync/');
   await real.devices();
   check("the server's clock is taken from its answers", Math.abs(real.clockAhead - 5 * minute) < 2000, true);
+});
+
+await section(async () => {
+  // Joining an account whose combined playlist was written before the provider it joins, which this
+  // TV has already under another id
+  const { syncService: sync, playlistStore } = app;
+  const p = (id, name, more) => ({ id, name, type: 'xtream', url: 'http://p.test', username: 'a', password: 'pw', members: [], ...more });
+  const item = (id, data) => ({ id: `playlist/${id}`, payload: { v: 2, key: `playlist/${id}`, at: 1000, data }, rev: 1 });
+  const items = [
+    item('y1', p('y1', 'Free', { type: 'm3u', url: 'http://lists.test/free', username: '', password: '' })),
+    item('c', p('c', 'Both', { type: 'combined', url: '', username: '', password: '', members: ['x1', 'y1'] })),
+    item('x1', p('x1', 'Provider')),
+  ];
+  playlistStore.playlists = [p('old', 'Mine')];
+  sync.state = new sync.state.constructor();
+  const mended = playlistStore.update;
+  let updates = 0;
+  playlistStore.update = function (x) {
+    if (x.id === 'c') updates++;
+    mended.call(this, x);
+  };
+  await sync.pull({ items: async () => ({ at: { rev: 3, epoch: 9, generation: 'one' }, items }) }, sync.keys);
+  delete playlistStore.update;
+  check('a combined playlist joins the provider as it is here, whichever came last', [playlistStore.playlists.filter((x) => x.id === 'c').map((x) => x.members), updates, sync.state.ids], [[['old', 'y1']], 0, { old: 'x1' }]);
 });
 
 if (failed) {
