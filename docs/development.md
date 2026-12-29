@@ -213,7 +213,13 @@ workflow), from a branch or a tag, the workflow builds everything and keeps it a
 publishing nothing.
 
 The build number comes from the version (1.2.3 is 10203), and Android only installs a higher one,
-so versions only go up, with minor and patch below 100. The repository's secrets (Settings →
+so versions only go up, with minor and patch below 100. Your own builds (`tool/build_apk.sh`) count
+on from the last one, in the same range: before tagging, check that the tag's number is higher than
+the `build` in `release/app/app.json`, or the devices on your own builds do not take the release.
+That is why 1.1.0 (10100) follows 1.0.0, as own builds had reached 10007. Once it is out, put its
+number after the `+` in `app/pubspec.yaml`.
+
+The repository's secrets (Settings →
 Secrets and variables → Actions):
 
 | Secret | What |

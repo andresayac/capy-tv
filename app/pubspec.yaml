@@ -16,7 +16,9 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+10000
+# The version is the one to come; the number after the +, that of the last one published (1.0.0 is
+# 10000), which tool/build_apk.sh counts on from. A release takes both from its tag
+version: 1.1.0+10000
 
 environment:
   sdk: ^3.13.7
