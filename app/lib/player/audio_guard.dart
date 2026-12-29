@@ -2,6 +2,7 @@
 // BackgroundPlay's service does the same): the audio focus, so a call or another app's sound
 // pauses the player rather than playing over it, and headphones coming out pause it rather than
 // going on through the speaker. See AudioGuard.kt.
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../platform.dart';
@@ -13,10 +14,17 @@ abstract final class AudioGuard {
   /// or "lost" (for good: another app, headphones out).
   static void Function(String change)? _holder;
 
+  /// What Android would say, to the player holding the sound; false when none does.
+  @visibleForTesting
+  static bool say(String change) {
+    _holder?.call(change);
+    return _holder != null;
+  }
+
   /// Takes the sound for [onChange]'s player; again after it was lost, as it plays once more.
   static Future<void> hold(void Function(String change) onChange) async {
-    if (!isAndroid) return;
     _holder = onChange;
+    if (!isAndroid) return;
     _channel.setMethodCallHandler((call) async => _holder?.call(call.method));
     try {
       await _channel.invokeMethod<void>('hold', true);
@@ -27,8 +35,9 @@ abstract final class AudioGuard {
 
   /// Lets go of the sound, if [onChange]'s player still holds it.
   static Future<void> release(void Function(String change) onChange) async {
-    if (!isAndroid || _holder != onChange) return; // a method torn off again is equal, not identical
+    if (_holder != onChange) return; // a method torn off again is equal, not identical
     _holder = null;
+    if (!isAndroid) return;
     try {
       await _channel.invokeMethod<void>('hold', false);
     } on Object {

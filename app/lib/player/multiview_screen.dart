@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -13,6 +14,8 @@ import '../device.dart';
 import '../remote/remote_input.dart';
 import '../ui/common.dart';
 import '../ui/theme.dart';
+import 'audio_choice.dart';
+import 'audio_guard.dart';
 import 'play.dart';
 import 'props.dart';
 
@@ -22,13 +25,23 @@ import 'props.dart';
 /// of its own and so one of the provider's connections: past what the account allows, a channel
 /// shows as unavailable.
 class MultiviewScreen extends StatefulWidget {
-  const MultiviewScreen({super.key, required this.first, required this.channels});
+  const MultiviewScreen({
+    super.key,
+    required this.first,
+    required this.channels,
+    @visibleForTesting this.startEngine = PlaybackEngine.start,
+    @visibleForTesting this.playFull = playQueue,
+  });
 
   final PlayItem first;
 
   /// The channels the player went through: what can be added without a catalog, and the queue a
   /// channel opened in full screen zaps through.
   final List<PlayItem> channels;
+
+  /// A player for a tile, and the usual player for one channel alone: tests put their own here.
+  final Future<PlaybackEngine> Function(AppSettings? settings) startEngine;
+  final Future<void> Function(BuildContext context, List<PlayItem> items, {int index, bool replace}) playFull;
 
   /// As many as the device can decode at once: a 1 GB stick two, the rest more.
   static int get most => switch (deviceTier) {
@@ -48,16 +61,37 @@ class _Tile {
   final PlayItem item;
   final PlaybackEngine engine;
   var started = false, failed = false;
+  var retried = false; // refused, and asked for once more
+  var turn = 0; // a new one each time it opens or lets go: what waited on the one before is stale
   Timer? watchdog;
   // A channel that stopped moving once it played: opened again, after a pause that grows
   Duration lastPosition = Duration.zero;
-  DateTime moved = DateTime.now();
+  DateTime moved = clock.now();
   var reopens = 0;
-  DateTime? playingSince; // since it last started
+  DateTime? playingSince; // since it last started; null if it has not since it was asked for
   final subs = <StreamSubscription>[];
   final focus = FocusNode();
 
   Player get player => engine.player;
+
+  /// Lets go of its stream, and so of the provider's connection: nothing it says, or that waited to
+  /// open it again, counts from now on.
+  Future<void> letGo() {
+    turn++;
+    watchdog?.cancel();
+    for (final s in subs) {
+      unawaited(s.cancel());
+    }
+    subs.clear();
+    return player.stop();
+  }
+
+  /// Asked for anew: what it did before does not count.
+  void afresh() {
+    started = failed = retried = false;
+    reopens = 0;
+    playingSince = null;
+  }
 
   void dispose() {
     watchdog?.cancel();
@@ -74,11 +108,18 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
   var _sound = 0; // the tile whose sound plays
   Timer? _stallCheck;
   AppLifecycleListener? _lifecycle;
+  var _away = false; // the app is in the background: nothing opens there, to play over the launcher
+
+  double _volume = 100; // as the player was left, kept on this device
+  // Another app has the sound, or the headphones came out: the pictures go on, silent
+  var _muted = false;
+  var _mutedForNow = false; // a call, directions: the sound comes back by itself
 
   // A profile with a time per day: counted here too, as in the player
   Duration? _timeLeft;
   var _unsaved = Duration.zero;
   Timer? _clock;
+  var _timeUp = false; // nothing opens here any more
 
   /// Live pictures that do not move for this long dropped: they are opened again.
   static const _stallLimit = Duration(seconds: 12);
@@ -100,7 +141,7 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
   void initState() {
     super.initState();
     // The settings (decoder, languages) come from above, once this is in the tree
-    WidgetsBinding.instance.addPostFrameCallback((_) => _add(widget.first));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _begin());
     _stallCheck = Timer.periodic(const Duration(seconds: 2), (_) => _checkStalls());
     WatchTime.left(ProfileStore.instance.current).then((left) {
       if (!mounted || left == null) return;
@@ -110,17 +151,20 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     // Away, the provider's connections go; back, each channel is live again rather than an old buffer
     _lifecycle = AppLifecycleListener(
       onPause: () {
+        _away = true;
         for (final t in _tiles) {
-          t.watchdog?.cancel();
-          unawaited(t.player.stop());
+          t.started = false;
+          unawaited(t.letGo());
         }
       },
       onResume: () {
+        // Only the focus was elsewhere (a window on a computer): the channels never stopped
+        if (!_away) return;
+        _away = false;
+        if (_timeUp) return;
+        if (!_muted) unawaited(AudioGuard.hold(_onSound)); // another app may have had it meanwhile
         for (final t in _tiles) {
-          t
-            ..started = false
-            ..failed = false
-            ..reopens = 0;
+          t.afresh();
           unawaited(_open(t));
         }
         if (mounted) setState(() {});
@@ -128,13 +172,42 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     );
   }
 
-  void _checkStalls() {
+  Future<void> _begin() async {
+    final volume = await savedVolume();
     if (!mounted) return;
-    final now = DateTime.now();
+    _volume = volume;
+    unawaited(AudioGuard.hold(_onSound));
+    await _add(widget.first);
+  }
+
+  /// Android's sound (see [AudioGuard]), as the player takes it: a call or another app for a while
+  /// silences the channels, which are heard again after; another app for good, or headphones out,
+  /// silences them until a channel is chosen.
+  void _onSound(String change) {
+    if (!mounted) return;
+    switch (change) {
+      case 'pause' when !_muted:
+        _muted = _mutedForNow = true;
+      case 'lost' when !_away: // away nothing plays, and coming back takes the sound again
+        _muted = true;
+        _mutedForNow = false;
+      case 'play' when _mutedForNow:
+        _muted = _mutedForNow = false;
+      default:
+        return;
+    }
+    setState(() {});
+    _hear();
+  }
+
+  void _checkStalls() {
+    if (!mounted || _away) return;
+    final now = clock.now();
     for (final t in _tiles) {
       if (!t.started || t.failed) continue;
       final p = t.player.state.position;
-      if (p > t.lastPosition) {
+      // Any change: a provider that restarts its encoder starts the channel's time again, further back
+      if (p != t.lastPosition) {
         t
           ..lastPosition = p
           ..moved = now;
@@ -149,16 +222,23 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
 
   /// [tile] froze or ended once it played: opened again, with a growing pause, a few times.
   void _reopen(_Tile tile) {
+    unawaited(tile.letGo());
     if (tile.reopens >= _maxReopens) {
-      setState(() => tile.failed = true);
-      unawaited(tile.player.stop());
+      setState(() {
+        tile.started = false; // so choosing it opens it
+        tile.failed = true;
+      });
       return;
     }
-    final wait = Duration(seconds: 1 << tile.reopens++);
     setState(() => tile.started = false);
-    tile.moved = DateTime.now().add(wait + const Duration(seconds: 20)); // the open's own watchdog meanwhile
+    _openLater(tile, Duration(seconds: 1 << tile.reopens++));
+  }
+
+  /// Opens [tile] after [wait], unless it was opened or let go meanwhile.
+  void _openLater(_Tile tile, Duration wait) {
+    final turn = tile.turn;
     Future<void>.delayed(wait, () {
-      if (mounted && _tiles.contains(tile)) unawaited(_open(tile));
+      if (mounted && _tiles.contains(tile) && turn == tile.turn) unawaited(_open(tile));
     });
   }
 
@@ -177,6 +257,7 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     }
     if (_unsaved >= const Duration(seconds: 15)) _noteTime();
     if (_timeLeft! <= Duration.zero) {
+      _timeUp = true;
       _clock?.cancel();
       _noteTime();
       unawaited(_fullScreen());
@@ -191,6 +272,7 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
 
   @override
   void dispose() {
+    unawaited(AudioGuard.release(_onSound));
     _clock?.cancel();
     _noteTime();
     _stallCheck?.cancel();
@@ -204,12 +286,14 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
 
   /// Opens [item] in a new tile, or in the tile at [at] in place of its channel.
   Future<void> _add(PlayItem item, {int? at}) async {
-    final engine = await PlaybackEngine.start(SettingsScope.maybeOf(context));
-    if (!mounted) return unawaited(engine.dispose());
+    if (_timeUp) return;
+    final engine = await widget.startEngine(SettingsScope.maybeOf(context));
+    if (!mounted || _timeUp) return unawaited(engine.dispose());
     final tile = _Tile(item, engine);
+    _Tile? old;
     setState(() {
       if (at != null && at < _tiles.length) {
-        _tiles[at].dispose();
+        old = _tiles[at];
         _tiles[at] = tile;
       } else {
         _tiles.add(tile);
@@ -221,10 +305,23 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _tiles.contains(tile)) tile.focus.requestFocus();
     });
+    // The channel it takes the place of goes first: at the account's limit, the provider would
+    // refuse the new one while it still counts the old. Not waited for long: a player may be stuck
+    if (old case final old?) {
+      try {
+        await old.letGo().timeout(const Duration(seconds: 2));
+      } on Object {
+        // Let go with its player, below
+      }
+      old.dispose();
+      if (!mounted || !_tiles.contains(tile) || tile.turn > 0) return; // gone, or opened by a tap
+    }
     await _open(tile);
   }
 
   Future<void> _open(_Tile tile) async {
+    if (_away || _timeUp) return; // back, every channel is opened
+    final turn = ++tile.turn;
     for (final s in tile.subs) {
       unawaited(s.cancel());
     }
@@ -240,7 +337,7 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
           final soundOnly = !st.tracks.video.any((v) => real(v.id)) && st.tracks.audio.any((a) => real(a.id));
           if ((st.width ?? 0) == 0 && !soundOnly) return;
           tile.watchdog?.cancel();
-          tile.playingSince = DateTime.now();
+          tile.playingSince = clock.now();
           setState(() => tile.started = true);
         }),
       )
@@ -249,49 +346,67 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
       // A live channel does not end: it dropped
       ..add(tile.player.stream.completed.listen((done) => done && tile.started && mounted ? _reopen(tile) : null));
     tile.watchdog?.cancel();
-    tile.watchdog = Timer(const Duration(seconds: 20), () => _fail(tile));
+    tile.watchdog = Timer(const Duration(seconds: 20), () {
+      tile.retried = true; // not refused, and any connection from before has long gone
+      _fail(tile);
+    });
     tile
       ..lastPosition = Duration.zero
-      ..moved = DateTime.now().add(const Duration(seconds: 20));
+      ..moved = clock.now().add(const Duration(seconds: 20));
     // A tile is a small picture of a live channel: little kept ahead and nothing behind, no
     // subtitles; only the one heard decodes its sound (see _hear)
     await setPlayerProperty(tile.player, 'demuxer-max-bytes', '16MiB');
     await setPlayerProperty(tile.player, 'demuxer-max-back-bytes', '0');
     await setPlayerProperty(tile.player, 'sid', 'no');
+    // Let go meanwhile (the app left, the time ran out): it does not start
+    if (!mounted || turn != tile.turn) return;
     _hear();
     await tile.player.open(Media(tile.item.url, httpHeaders: tile.item.headers));
   }
 
+  /// [tile] did not open. One that played before has the rest of its tries (see [_reopen]); a new
+  /// one, a second: a provider at its limit may not have let the last channel go.
   void _fail(_Tile tile) {
     if (!mounted || tile.started || tile.failed || !_tiles.contains(tile)) return;
+    if (tile.playingSince != null) return _reopen(tile);
+    unawaited(tile.letGo());
+    if (!tile.retried) {
+      tile.retried = true;
+      return _openLater(tile, const Duration(milliseconds: 1500));
+    }
     setState(() => tile.failed = true);
-    unawaited(tile.player.stop()); // lets go of the provider's connection
   }
 
   /// Only the tile with the sound is heard, and only it decodes its audio.
   void _hear() {
     for (var i = 0; i < _tiles.length; i++) {
       final heard = i == _sound;
-      _tiles[i].player.setVolume(heard ? 100 : 0);
+      _tiles[i].player.setVolume(heard && !_muted ? _volume : 0);
       unawaited(_tiles[i].player.setAudioTrack(heard ? AudioTrack.auto() : AudioTrack.no()));
     }
   }
 
-  /// Gives the tile at [i] the sound; one that did not open is tried again.
+  /// Gives the tile at [i] the sound, taken back if another app had it; one that did not open is
+  /// tried again.
   void _select(int i) {
+    if (_timeUp) return;
     final tile = _tiles[i];
+    if (_muted) unawaited(AudioGuard.hold(_onSound));
     setState(() {
       _sound = i;
-      if (tile.failed) tile.failed = false;
+      _muted = _mutedForNow = false;
+      if (tile.failed) tile.afresh();
     });
     if (!tile.started && tile.watchdog?.isActive != true) unawaited(_open(tile));
     _hear();
   }
 
-  Future<PlayItem?> _pick() => showDialog<PlayItem>(
-    context: context,
-    builder: (_) => _ChannelPicker(channels: _choices, showing: {for (final t in _tiles) t.item.url}),
-  );
+  Future<PlayItem?> _pick() async => _timeUp
+      ? null
+      : showDialog<PlayItem>(
+          context: context,
+          builder: (_) => _ChannelPicker(channels: _choices, showing: {for (final t in _tiles) t.item.url}),
+        );
 
   Future<void> _addChannel() async {
     final item = await _pick();
@@ -321,15 +436,14 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
     final index = widget.channels.indexWhere((c) => c.url == item.url);
     // Let go of every channel first: the provider would see this one asked for twice at once
     _stallCheck?.cancel();
-    for (final t in _tiles) {
-      t.watchdog?.cancel();
-      for (final s in t.subs) {
-        unawaited(s.cancel());
-      }
-    }
-    await Future.wait([for (final t in _tiles) t.player.stop()]);
+    await Future.wait([for (final t in _tiles) t.letGo()]);
     if (!mounted) return;
-    unawaited(playQueue(context, index >= 0 ? widget.channels : [item], index: index >= 0 ? index : 0, replace: true));
+    // The player takes the place of the screen on top, which has to be this one: with the picker
+    // open (the time ran out meanwhile), Multiview stayed under the player, counting no time
+    final route = ModalRoute.of(context);
+    Navigator.of(context).popUntil((r) => r == route);
+    final queue = index >= 0 ? widget.channels : [item];
+    unawaited(widget.playFull(context, queue, index: index >= 0 ? index : 0, replace: true));
   }
 
   @override
@@ -458,7 +572,10 @@ class _MultiviewScreenState extends State<MultiviewScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (sound) ...[const Icon(Icons.volume_up_rounded, size: 16), const SizedBox(width: 6)],
+                      if (sound) ...[
+                        Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, size: 16),
+                        const SizedBox(width: 6),
+                      ],
                       Flexible(
                         child: Text(
                           tile.item.title,
