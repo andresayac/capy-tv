@@ -469,6 +469,45 @@ func TestOtherDevicesHearAboutChangesAtOnce(t *testing.T) {
 	}
 }
 
+// duringHandshake does something as the live socket's 101 is sent.
+type duringHandshake struct {
+	http.ResponseWriter
+	do func()
+}
+
+func (w duringHandshake) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w duringHandshake) WriteHeader(status int) {
+	if status == http.StatusSwitchingProtocols {
+		w.do()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func TestAChangeWrittenAsTheSocketOpensIsTold(t *testing.T) {
+	s := start(t, false)
+	phone := s.signUp("ana@example.com")
+	tv := s.signIn("ana@example.com", "TV")
+	inner := s.api.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(duringHandshake{w, func() { s.call("PUT", "/v1/items", items(item("a", "eHl6")), tv) }}, r)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/live",
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + phone}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	_, hello, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "hello", string(hello), `{"type":"hello","rev":1}`)
+}
+
 func TestABrowserListensWithItsTokenAsASubprotocol(t *testing.T) {
 	s := start(t, false)
 	s.signUp("ana@example.com")
@@ -514,7 +553,7 @@ func TestBackupIsACopyThatOpens(t *testing.T) {
 	ctx := context.Background()
 	id, _, _ := store.CreateAccount(ctx, "ana@example.com", Account{AuthHash: []byte("hash"), AuthSalt: []byte("salt"), RecoveryHash: []byte("hash")})
 	payload := "cipher"
-	store.Put(ctx, id, -1, 0, []ItemWrite{{ID: "a", Payload: &payload}})
+	store.Put(ctx, id, -1, 0, false, []ItemWrite{{ID: "a", Payload: &payload}})
 	if accounts, err := Backup(path, target); err != nil || accounts != 1 { // while the server still has it open
 		t.Fatal(accounts, err)
 	}
@@ -578,6 +617,36 @@ func TestTheWholeDatabaseHasACap(t *testing.T) {
 	size, err := s.api.store.Size(t.Context())
 	expect(t, "the size can be read", err, error(nil))
 	expect(t, "and is some", size > 0, true)
+}
+
+func TestWithTheDatabaseFullARemovedPlaylistMakesRoom(t *testing.T) {
+	s := startWith(t, Config{SignInsPerMinute: 10, QuotaBytes: 4 << 20})
+	token := s.signUp("ana@example.com")
+	s.call("PUT", "/v1/items", items(item("list", strings.Repeat("A", 400)), item("library", strings.Repeat("A", 4000))), token)
+	s.api.config.MaxDataBytes = 1
+
+	// As the apps remove one: a small payload that says so in place of its own, and its library gone
+	status, _ := s.call("PUT", "/v1/items", items(item("list", "AAAA"), map[string]any{"id": "library", "deleted": true}), token)
+	expect(t, "removing a playlist", status, 200)
+	status, body := s.call("PUT", "/v1/items", items(item("list", "AAAAAAAA")), token)
+	expect(t, "a bigger one", fmt.Sprint(status, " ", body["error"]), "413 quota")
+	_, all := s.call("GET", "/v1/items?since=0", nil, token)
+	expect(t, "the refused one not written", fmt.Sprint(all["rev"]), "2")
+}
+
+func TestAnAccountOverALoweredQuotaCanShrink(t *testing.T) {
+	s := startWith(t, Config{SignInsPerMinute: 10})
+	token := s.signUp("ana@example.com")
+	payload := strings.Repeat("A", 1000)
+	s.call("PUT", "/v1/items", items(item("a", payload), item("b", payload), item("c", payload)), token)
+	s.api.config.QuotaBytes = 500
+
+	status, _ := s.call("PUT", "/v1/items", items(item("a", "AAAA")), token)
+	expect(t, "a smaller item, still over the quota", status, 200)
+	status, _ = s.call("PUT", "/v1/items", items(map[string]any{"id": "b", "deleted": true}), token)
+	expect(t, "a deletion", status, 200)
+	status, body := s.call("PUT", "/v1/items", items(item("a", "AAAAAAAA")), token)
+	expect(t, "more again", fmt.Sprint(status, " ", body["error"]), "413 quota")
 }
 
 func TestAnAccountCannotGoOverItsQuota(t *testing.T) {

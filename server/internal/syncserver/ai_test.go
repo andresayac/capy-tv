@@ -141,6 +141,11 @@ func TestTheModelHasACapForAllAccountsAndForItsAnswers(t *testing.T) {
 	expect(t, "bea", status, 200)
 	status, _ = s.call("POST", "/v1/ai/chat", question, bea)
 	expect(t, "a third from anyone, over the server's cap", status, http.StatusTooManyRequests)
+	refused := 0
+	for _, hits := range s.api.aiLimit.hits {
+		refused += len(hits)
+	}
+	expect(t, "requests counted for the accounts, the refused one not among them", refused, 2)
 	model.mu.Lock()
 	defer model.mu.Unlock()
 	expect(t, "max_tokens asked", fmt.Sprint(model.requests[0]["max_tokens"]), "4000")

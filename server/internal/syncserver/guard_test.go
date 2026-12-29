@@ -228,6 +228,59 @@ func TestOneEmailIsGuessedAtAHundredTimesADayFromOneNetwork(t *testing.T) {
 	expect(t, "a day later", signIn(key, "198.51.7.8"), 200)
 }
 
+func TestFillingTheCountersDoesNotFreeTheGuesses(t *testing.T) {
+	s, clk := startOnClock(t, Config{SignInsPerMinute: 10, TrustProxy: true})
+	s.signUp("ana@example.com")
+	// As failed sign-ins for that many made-up emails leave them
+	for i := range maxKeys {
+		s.api.failures.hits[fmt.Sprintf("made up %d", i)] = []time.Time{clk.now()}
+		s.api.daily.hits[fmt.Sprintf("made up %d", i)] = []time.Time{clk.now()}
+	}
+	guesses := 0
+	for i := range 2 * failuresPerDay {
+		clk.add(5 * time.Minute) // under the limits of a minute and of an hour
+		if status, _ := s.call("POST", "/v1/sessions", map[string]string{"email": "ana@example.com", "authKey": otherKey}, "",
+			"X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1)); status == 401 {
+			guesses++
+		}
+	}
+	expect(t, "guesses in a day", guesses, failuresPerDay)
+	expect(t, "keys kept", len(s.api.daily.hits) <= maxKeys, true)
+}
+
+func TestMakingRoomKeepsTheKeysWithMostFailures(t *testing.T) {
+	clk := &clock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
+	l := newLimiter(3, time.Hour, clk.now)
+	for range 3 {
+		l.failed("guessed at")
+	}
+	clk.add(time.Second)
+	for i := range maxKeys + 5 {
+		l.failed(fmt.Sprintf("made up %d", i))
+	}
+	expect(t, "the one guessed at is still stopped", l.over("guessed at"), true)
+	expect(t, "keys kept", len(l.hits) <= maxKeys, true)
+	_, last := l.hits[fmt.Sprintf("made up %d", maxKeys+4)]
+	expect(t, "the newest is counted", last, true)
+}
+
+func TestAQuotaServesUpToItsLimitHoweverManyAsk(t *testing.T) {
+	clk := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	l := newLimiter(300, time.Hour, clk.now)
+	for hour := range 4 {
+		served := 0
+		for range 330 {
+			clk.add(time.Hour / 330)
+			if l.allow("all") {
+				served++
+			}
+		}
+		if served < 299 || served > 300 { // the hour's edge falls between two requests
+			t.Errorf("hour %d: %d served, want 300", hour+1, served)
+		}
+	}
+}
+
 func TestSigningInClearsOutTheSessionsGoneStale(t *testing.T) {
 	s, clk := startOnClock(t, Config{SignInsPerMinute: 10, SessionIdle: 180 * 24 * time.Hour})
 	s.signUp("ana@example.com")

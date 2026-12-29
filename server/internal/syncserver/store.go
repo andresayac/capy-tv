@@ -365,8 +365,10 @@ var ErrQuota = errors.New("quota")
 // Put writes a batch under one new revision of the account, atomically, and returns it. With a
 // base of 0 or more, it writes only if the account is still at that revision, and otherwise
 // returns ErrStale: the device has not seen what another one wrote meanwhile. With a quota above
-// 0, it returns ErrQuota rather than take the account's payloads over that many bytes.
-func (s *Store) Put(ctx context.Context, accountID, base, quota int64, items []ItemWrite) (int64, error) {
+// 0, it returns ErrQuota rather than take the account's payloads over that many bytes; when full,
+// rather than have them take any more than they do. An account already over its quota (the owner
+// lowered it) can still write what makes it smaller.
+func (s *Store) Put(ctx context.Context, accountID, base, quota int64, full bool, items []ItemWrite) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -381,6 +383,12 @@ func (s *Store) Put(ctx context.Context, accountID, base, quota int64, items []I
 	if err != nil {
 		return 0, err
 	}
+	var before int64
+	if full || quota > 0 {
+		if before, err = usedBytes(ctx, tx, accountID); err != nil {
+			return 0, err
+		}
+	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO items (account_id, id, rev, deleted, payload) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (account_id, id) DO UPDATE SET rev = excluded.rev, deleted = excluded.deleted, payload = excluded.payload`)
 	if err != nil {
@@ -392,16 +400,22 @@ func (s *Store) Put(ctx context.Context, accountID, base, quota int64, items []I
 			return 0, err
 		}
 	}
-	if quota > 0 {
-		var used int64
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(LENGTH(CAST(payload AS BLOB)), 0) + LENGTH(id) + 100), 0) FROM items WHERE account_id = ?`, accountID).
-			Scan(&used)
+	if full || quota > 0 {
+		used, err := usedBytes(ctx, tx, accountID)
 		if err != nil {
 			return 0, err
 		}
-		if used > quota {
+		if used > before && (full || used > quota) {
 			return 0, ErrQuota
 		}
 	}
 	return next, tx.Commit()
+}
+
+// usedBytes is what the account's items take, with about 100 bytes for each one's row.
+func usedBytes(ctx context.Context, tx *sql.Tx, accountID int64) (int64, error) {
+	var used int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(LENGTH(CAST(payload AS BLOB)), 0) + LENGTH(id) + 100), 0) FROM items WHERE account_id = ?`, accountID).
+		Scan(&used)
+	return used, err
 }

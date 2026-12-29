@@ -260,8 +260,8 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if !hmac.Equal(hashKey(key, salt), want) || len(want) == 0 {
 		a.limit.tooMany(failed)
-		a.failures.tooMany(failed)
-		a.daily.tooMany(failed)
+		a.failures.failed(failed)
+		a.daily.failed(failed)
 		fail(w, http.StatusUnauthorized, "credentials")
 		return
 	}
@@ -445,17 +445,17 @@ func (a *API) putItems(w http.ResponseWriter, r *http.Request, au auth) {
 		}
 		writes = append(writes, ItemWrite{ID: it.ID, Payload: it.Payload})
 	}
-	// The whole database past its cap: deletions only, which make room. "quota" is what the apps
+	// The whole database past its cap: deletions, and what takes no more than before (a removed
+	// playlist is a small payload in place of its own), which make room. "quota" is what the apps
 	// already say as "ask whoever runs the server for more space"
+	full := false
 	if adds := slices.ContainsFunc(writes, func(w ItemWrite) bool { return w.Payload != nil }); adds {
-		if full, err := a.dataFull(r.Context()); !ok(w, err) {
-			return
-		} else if full {
-			fail(w, http.StatusRequestEntityTooLarge, "quota")
+		var err error
+		if full, err = a.dataFull(r.Context()); !ok(w, err) {
 			return
 		}
 	}
-	rev, err := a.store.Put(r.Context(), au.accountID, base, a.config.QuotaBytes, writes)
+	rev, err := a.store.Put(r.Context(), au.accountID, base, a.config.QuotaBytes, full, writes)
 	if errors.Is(err, ErrStale) {
 		fail(w, http.StatusConflict, "stale")
 		return

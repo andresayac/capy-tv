@@ -273,7 +273,7 @@ func (a *API) appLink(w http.ResponseWriter, _ *http.Request, au auth) {
 		fail(w, http.StatusNotFound, "no_app")
 		return
 	}
-	if a.links.made.tooMany("account:" + strconv.FormatInt(au.accountID, 10)) {
+	if !a.links.made.allow("account:" + strconv.FormatInt(au.accountID, 10)) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}

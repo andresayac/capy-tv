@@ -3,6 +3,7 @@ package syncserver
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -102,10 +103,6 @@ const liveProtocol = "capy-sync"
 // liveSocket sends {"type":"hello","rev":n} once, then {"type":"changed","rev":n} whenever another
 // device of the account writes. Devices only listen; changes go through PUT /v1/items.
 func (a *API) liveSocket(w http.ResponseWriter, r *http.Request, au auth) {
-	rev, err := a.store.Revision(r.Context(), au.accountID)
-	if !ok(w, err) {
-		return
-	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// Picked when the device offers it, as the TV app does next to its token (never echoed)
 		Subprotocols: []string{liveProtocol},
@@ -122,6 +119,14 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request, au auth) {
 	defer a.live.remove(au.accountID, l)
 
 	ctx := conn.CloseRead(context.Background()) // answers pings and notices when the device leaves
+	// The revision once it is listening: a change from now on is in it or comes after, while one written
+	// as the socket opened would otherwise be told to nobody
+	rev, err := a.store.Revision(ctx, au.accountID)
+	if err != nil {
+		log.Printf("error: %v", err)
+		conn.Close(websocket.StatusInternalError, "server")
+		return
+	}
 	hello, _ := json.Marshal(liveMessage{Type: "hello", Rev: rev.Rev})
 	if write(ctx, conn, hello) != nil {
 		return

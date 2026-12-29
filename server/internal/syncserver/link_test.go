@@ -205,7 +205,12 @@ func TestEachAccountMakesSoManyLinksAndThereAreSoManyAtATime(t *testing.T) {
 	expect(t, "one too many", status, 429)
 	expect(t, "code", body["error"], any("rate_limited"))
 	s.link(bob) // others still can
-	s.clock.add(time.Hour + time.Second)
+	s.clock.add(time.Hour / 2)
+	for range linksPerHour { // asking again meanwhile does not make the wait longer
+		status, _ = s.call("POST", "/v1/app/link", nil, ana)
+		expect(t, "still too many", status, 429)
+	}
+	s.clock.add(time.Hour/2 + time.Second)
 	s.link(ana) // and an hour later, again
 
 	// Those still alive count against all of them (Ana's last one, and two of Bob's); those that

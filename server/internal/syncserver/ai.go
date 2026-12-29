@@ -87,8 +87,9 @@ func (a *API) aiChat(w http.ResponseWriter, r *http.Request, au auth) {
 		fail(w, http.StatusBadRequest, "invalid")
 		return
 	}
-	if a.aiLimit.tooMany(fmt.Sprint("account:", au.accountID)) ||
-		(a.aiTotal != nil && a.aiTotal.tooMany("all")) {
+	// The account's own is counted last: what the cap for all refuses does not use it up
+	account := fmt.Sprint("account:", au.accountID)
+	if a.aiLimit.over(account) || (a.aiTotal != nil && !a.aiTotal.allow("all")) || !a.aiLimit.allow(account) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
