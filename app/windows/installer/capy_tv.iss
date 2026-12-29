@@ -65,3 +65,16 @@ Name: "{autodesktop}\Capy TV"; Filename: "{app}\capy_tv.exe"; Tasks: desktopicon
 [Run]
 ; Offered at the end of an install by hand; run by itself after an update (/SILENT)
 Filename: "{app}\capy_tv.exe"; Description: "{cm:LaunchProgram,Capy TV}"; Flags: nowait postinstall
+
+[Code]
+// Windows keeps the files of a program that is running: uninstalled with Capy TV open, they would
+// stay behind. The uninstaller does not close it, so it asks (Inno's own words, in each language),
+// or, when it is not to ask, leaves all as it is. By the mutex runner\main.cpp makes; not with
+// AppMutex, which would stop an update too, while the app is still closing.
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  while Result and CheckForMutexes('Local\CapyTV.SingleInstance') do
+    Result := not UninstallSilent and
+      (MsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Capy TV']), mbError, MB_OKCANCEL) = IDOK);
+end;
