@@ -1,0 +1,435 @@
+// The TV app's data (src/data, src/sync, the guide's worker) alone, in Node, where it reads what
+// providers send and what the account keeps: the checks app/test has for the Flutter app's.
+//
+//   node scripts/data-test.mjs        exits 1 when a check fails (needs src/gen: node scripts/build.mjs)
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+async function load(contents) {
+  const built = await esbuild.build({
+    stdin: { contents, resolveDir: ROOT, loader: 'ts' },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    target: 'node20',
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    loader: { '.css': 'empty' },
+    define: { __TMDB_KEY__: '"key"' },
+    logLevel: 'error',
+  });
+  return import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
+}
+
+// What the page has and Node does not. [full] is a key there is no room to write
+const store = {};
+let full = null;
+globalThis.localStorage = {
+  getItem: (k) => (k in store ? store[k] : null),
+  setItem: (k, v) => {
+    if (k === full) throw new Error('QuotaExceededError');
+    store[k] = String(v);
+  },
+  removeItem: (k) => void delete store[k],
+};
+const element = () => ({ style: {}, classList: { add() {}, toggle() {} }, addEventListener() {}, setAttribute() {}, appendChild() {} });
+globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: element, documentElement: element(), body: element(), querySelector: () => null };
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.location = { href: 'http://tv/', search: '' };
+globalThis.addEventListener = () => {};
+
+const app = await load(`
+  export * from './src/data/m3u'; export { downloadList } from './src/data/lists'; export { stableHash } from './src/data/source';
+  export { buildListing, FROM_JSON, Listing } from './src/data/listing'; export { introMarks } from './src/data/intro_marks';
+  export { Library, channelRef } from './src/data/library'; export { versionKey } from './src/data/titles';
+  export { LibraryMigration } from './src/data/move_history'; export { playlistStore, xtreamLink } from './src/data/playlists';
+  export { normalizeServer, XtreamSource } from './src/data/xtream'; export { candidatesFor, tasteOf } from './src/data/recommender';
+  export { findTrailer, movieTrailer } from './src/data/trailers'; export { trending } from './src/data/trending';
+  export { EpgGuide } from './src/data/epg'; export { SearchQuery, searchGuide } from './src/data/search';
+  export { profileStore } from './src/data/profiles'; export { syncService } from './src/sync/service';
+  export { castRequest } from './src/sync/cast'; export { SyncClient } from './src/sync/client';
+`);
+
+let failed = 0;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function check(name, got, want) {
+  const ok = same(got, want);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` got ${JSON.stringify(got)}, not ${JSON.stringify(want)}`}`);
+  if (!ok) failed++;
+}
+const attempt = async (f) => {
+  try {
+    return await f();
+  } catch (e) {
+    return String(e);
+  }
+};
+
+/** One lot of checks: one that throws fails, and the rest still run. */
+async function section(f) {
+  const thrown = await attempt(f);
+  if (thrown !== undefined) check('goes to its end', thrown.slice(0, 200), undefined);
+}
+
+// ---- M3U ----------------------------------------------------------------------------------------
+
+await section(async () => {
+  // As it was made before, with BigInt: ids, cache keys and what is synced depend on it
+  const bigHash = (s) => {
+    let h = 0xcbf29ce484222325n;
+    for (const b of new TextEncoder().encode(s)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+    return h.toString(16).padStart(16, '0');
+  };
+  const texts = ['', 'a', 'foobar', 'Первый канал', '기생충 🎬', '\ud800'];
+  for (let i = 0; i < 2000; i++) texts.push(`http://cdn${i % 7}.example.com/region/${(i * 2654435761) % 4294967296}/ch-${i}/index.m3u8?t=${i}`);
+  check('the hash is the same one as ever', texts.filter((s) => app.stableHash(s) !== bigHash(s)), []);
+});
+
+await section(async () => {
+  const list = `#EXTM3U
+#EXTINF:-1 group-title="News" catchup-days="7",Relative
+live/news.m3u8
+#EXTINF:-1 group-title="constructor",Panel
+http://h:80/live/u/p/5.ts
+#EXTINF:-1 group-title="Films",Film
+http://h:80/movie/u/p/9.mkv
+#EXTINF:-1 group-title="XXX",Late
+http://h/x.m3u8
+#EXTINF:-1,Local
+file:///etc/1.ts
+#EXTINF:-1,Percent
+http://h/2.ts|User-Agent=Player 100%
+#EXTINF:-1,Latin
+http://h/3.ts|User-Agent=Player%F1
+#EXTINF:-1,Escaped
+http://h/4.ts|User-Agent=My%20Player`;
+  const entries = await attempt(() => app.parseM3u(list, 'http://host/tv/list.m3u'));
+  check('a bad %-escape in a line does not lose the list', Array.isArray(entries), true);
+  const source = new app.M3uSource(Array.isArray(entries) ? entries : []);
+  const live = await source.liveChannels();
+  check('what is a channel and what a film, and what is hidden', [live.map((c) => c.name), (await source.movies()).map((m) => m.name)], [['Relative', 'Panel', 'Percent', 'Latin', 'Escaped'], ['Film']]);
+  check('a group with a name of JavaScript objects', (await source.liveChannels('constructor')).map((c) => c.name), ['Panel']);
+  check('the user agents, as they came where they are no escape', ['http://h/2.ts', 'http://h/3.ts', 'http://h/4.ts'].map((u) => source.userAgentFor(u)), ['Player 100%', 'Player%F1', 'My Player']);
+  const relative = live[0] || {};
+  check('an address relative to the list plays', source.liveUrl(relative), 'http://host/tv/live/news.m3u8');
+  check('its id is the one it always had, and one saved before plays too', [relative.id, source.liveUrl({ id: app.stableHash('live/news.m3u8'), url: 'live/news.m3u8' })], [app.stableHash('live/news.m3u8'), 'http://host/tv/live/news.m3u8']);
+  check('a panel stream keeps its number as id', [live[1] && live[1].id, app.m3uId('http://h/x.m3u8?token=1')], ['5', app.stableHash('http://h/x.m3u8?token=1')]);
+  // A big list is read by the worker instead
+  let answer = null;
+  globalThis.postMessage = (m) => (answer = m);
+  await load(`import './src/workers/catalog';`);
+  self.onmessage({ data: { id: 1, op: 'm3u', text: list, list: 'http://host/tv/list.m3u' } });
+  check('the worker reads the same', same(answer.entries, entries), true);
+  check('no days of archive where nothing aired can be asked for', [relative.archiveDays, source.catchupUrl()], [0, null]);
+});
+
+await section(async () => {
+  // The provider's text in pieces, the first ending at any of its bytes
+  const read = (bytes, cut) => {
+    globalThis.fetch = async () =>
+      new Response(new ReadableStream({
+        start(c) {
+          c.enqueue(bytes.slice(0, cut));
+          c.enqueue(bytes.slice(cut));
+          c.close();
+        },
+      }));
+    return app.downloadList('http://h/list.m3u', 5000);
+  };
+  const russian = '#EXTM3U\n' + '#EXTINF:-1,Первый канал\nhttp://h/1.ts\n'.repeat(4);
+  const bytes = new TextEncoder().encode(russian);
+  let garbled = 0;
+  for (let cut = 1; cut < bytes.length; cut++) if ((await read(bytes, cut)) !== russian) garbled++;
+  check('UTF-8 cut inside a letter is still UTF-8', garbled, 0);
+  const big = '#EXTM3U\n' + '#EXTINF:-1,Первый канал\nhttp://h/1.ts\n'.repeat(2000);
+  let wrong = 0;
+  const all = new TextEncoder().encode(big);
+  for (let cut = (64 << 10) - 4; cut < (64 << 10) + 4; cut++) if ((await read(all, cut)) !== big) wrong++;
+  check('and with a first piece of 64 KB', wrong, 0);
+  const latin = Uint8Array.from('#EXTM3U\n#EXTINF:-1,Espa\xf1a\nhttp://h/1.ts\n', (c) => c.charCodeAt(0));
+  let lost = 0;
+  for (let cut = 1; cut < latin.length; cut++) if (!(await read(latin, cut)).includes('España')) lost++;
+  check('Latin-1 is still read as such, wherever it is cut', lost, 0);
+});
+
+// ---- Xtream -------------------------------------------------------------------------------------
+
+await section(async () => {
+  const { FROM_JSON, Listing, buildListing } = app;
+  const raw = [
+    { stream_id: 1, name: 'One', category_id: ['7', '9'] },
+    { stream_id: 2, name: 'Two', category_id: '9', category_ids: [9, 12] },
+  ];
+  for (const kind of ['live', 'movie', 'series']) {
+    const data = buildListing(raw, FROM_JSON[kind]);
+    check(`category_id as a list (${kind})`, [data.categoriesOf, data.items.map((x) => x.categoryId)], [[['7', '9'], ['9', '12']], ['7', '9']]);
+    check('and a title is hidden with its category', new Listing(data).only(undefined, { 7: true }).map((x) => x.name), ['Two']);
+  }
+});
+
+await section(async () => {
+  const link = (u) => (app.xtreamLink(u) || {}).server;
+  check("a provider's link keeps the panel's folder", ['get', 'player_api', 'xmltv'].map((f) => link(`http://host:8080/panel/${f}.php?username=u&password=p`)), Array(3).fill('http://host:8080/panel'));
+  check('and one with none has none', [link('http://host:8080/get.php?username=u&password=p'), link('http://host/live/u/p/1.ts')], ['http://host:8080', 'http://host']);
+  check('the server without the file asked of it', app.normalizeServer('http://h/panel/xmltv.php'), 'http://h/panel');
+});
+
+await section(async () => {
+  const source = new app.XtreamSource('http://h', 'u', 'p', 'ts');
+  source.serverUtcOffset = 0;
+  const length = (start, minutes) => source.catchupUrl({ id: '7', name: 'n', archiveDays: 3 }, new Date(start), minutes).split('/')[6];
+  check('catch-up goes to the end of the programme', [length('2026-12-01T20:00:40Z', 30 + 10 / 60), length('2026-12-01T20:00:00Z', 30), length('2026-12-01T20:00:10Z', 0.4)], ['31', '30', '1']);
+});
+
+// ---- Titles -------------------------------------------------------------------------------------
+
+await section(async () => {
+  const k = app.versionKey;
+  check('films that end in a year are not copies of one another', [k('Fear Street: 1994', 2021), k('Fear Street: 1978', 2021), k('Wonder Woman 1984 (2020)')], ['fear street 1994|2021', 'fear street 1978|2021', 'wonder woman 1984|2020']);
+  check('a year after the title is still its year', [k('No Way Home.2022', 2022), k('No Way Home.2022', 2021), k('No Way Home.2022')], ['no way home|2022', 'no way home|2021', 'no way home|2022']);
+});
+
+await section(async () => {
+  const marks = app.introMarks;
+  const intro = { start: 60000, end: 150000 };
+  marks.save('기생충', intro);
+  check('an intro marked for a Korean series is not a Russian one\'s', [marks.of('기생충'), marks.of('Бригада')], [intro, null]);
+  marks.save('Dark', intro);
+  check('in Latin letters, under the key it always had', store['intro/dark'], JSON.stringify(intro));
+  store['intro/24'] = JSON.stringify(intro); // kept before for "Россия 24", by its Latin letters
+  check('one kept before still answers', marks.of('Россия 24'), intro);
+  marks.save('Россия 24', { start: null, end: null });
+  check('and is gone once taken off', [marks.of('Россия 24'), marks.of('24')], [null, intro]);
+  store['intro/'] = JSON.stringify(intro); // what all titles without Latin letters shared
+  marks.save('***', intro);
+  check('nothing for a title of symbols, nor from the mark shared before', [marks.of('***'), marks.of('Бригада')], [null, null]);
+});
+
+await section(async () => {
+  const lib = app.Library.load('copies', 'main');
+  const latino = { kind: 'movie', id: 'lat', title: 'Heat - Latino (1995)', year: 1995 };
+  const uhd = { kind: 'movie', id: '4k', title: 'Heat [4K]', year: 1995 };
+  const remake = { kind: 'movie', id: 'new', title: 'Heat', year: 2026 };
+  lib.toggleFavorite(uhd);
+  check('My list goes by title', [lib.isFavorite(latino), lib.isFavorite(remake)], [true, false]);
+  lib.toggleFavorite(latino);
+  check('taken out from another copy, by its own marker', [lib.favorites('movie').length, Object.keys(lib.toJson().unfav)], [0, ['movie:4k']]);
+  lib.record(latino, 20 * 60000, 100 * 60000);
+  check('a copy goes on where another was left', [lib.entry(uhd) && lib.entry(uhd).pos, lib.entry(remake) || null], [20 * 60000, null]);
+  lib.record(uhd, 30 * 60000, 100 * 60000);
+  lib.record({ kind: 'movie', id: 's1', title: '***' }, 60000, 600000);
+  lib.record({ kind: 'movie', id: 's2', title: '###' }, 60000, 600000);
+  check('Continue watching has it once; titles of symbols are each their own', lib.continueWatching.map((h) => h.ref.id), ['s2', 's1', '4k']);
+  lib.forget(latino);
+  check('and off it goes in every copy', [lib.continueWatching.map((h) => h.ref.id), Object.keys(lib.toJson().forgot)], [['s2', 's1'], ['movie:4k', 'movie:lat']]);
+  const episode = (series, id, n) => ({ kind: 'episode', id, title: `Part ${n}`, seriesId: series, seriesTitle: 'Show', season: 1, number: n });
+  lib.record(episode('a', 'a1', 1), 7 * 60000, 40 * 60000);
+  check('an episode in another copy of its series too', [lib.entry(episode('b', 'b1', 1)).pos, lib.entry(episode('b', 'b2', 2)) || null], [7 * 60000, null]);
+  lib.forget(episode('b', 'b9', 9));
+  check('and it is taken off with the series', lib.continueWatching.map((h) => h.ref.id), ['s2', 's1']);
+  const live = { kind: 'live', id: '1', title: 'News' };
+  lib.toggleFavorite(live);
+  check('a channel is only itself', lib.isFavorite({ ...live, id: '2' }), false);
+});
+
+await section(async () => {
+  const find = async (title, names) => {
+    const catalog = { movies: [{ id: 'm', name: '[4K]', extension: 'mp4' }], series: [], live: names.map((name, i) => ({ id: `n${i}`, name, archiveDays: 0 })) };
+    const migration = new app.LibraryMigration({}, catalog);
+    const found = await migration.find({ kind: 'live', id: 'x', title });
+    return [found && found.title, await migration.find({ kind: 'movie', id: 'y', title: '[HD]' })];
+  };
+  check('a channel in any script is found in another provider', await find('Первый канал', ['Первый канал']), ['Первый канал', null]);
+  check('and not one that shares only its number', await find('Россия 24', ['24', 'Россия 24']), ['Россия 24', null]);
+});
+
+await section(async () => {
+  const history = [{ ref: { kind: 'movie', id: '1', title: 'XXX Night' }, pos: 95, dur: 100, at: 1 }, { ref: { kind: 'movie', id: '2', title: 'Heat' }, pos: 95, dur: 100, at: 1 }];
+  const library = { history, favorites: (k) => (k === 'movie' ? [{ kind: 'movie', id: '3', title: 'Porn Stars' }, { kind: 'movie', id: '4', title: 'Alien' }] : []) };
+  const taste = app.tasteOf(library);
+  check('titles for adults are not told to the model', [taste.watched, taste.listed], [['Heat'], ['Alien']]);
+  const film = (id, name, more) => ({ id, name, extension: 'mp4', ...more });
+  const data = { movies: [], series: [], topSeries: [{ id: 's', name: 'Late', genre: 'Adult' }], newReleases: [], recentSeries: [], topMovies: [film('5', 'XXX Other'), film('6', 'Rated', { ageRating: 'R' }), film('7', 'Genre', { genre: 'Adultos' }), film('8', 'Constructor'), film('9', 'Up')] };
+  check('nor offered by it', app.candidatesFor(data, taste).map((x) => x.name), ['Constructor', 'Up']);
+});
+
+await section(async () => {
+  const film = { id: '1', name: 'Constructor', extension: 'mp4' };
+  const show = { id: '2', name: 'Constructor' };
+  app.trending.items = [{ series: false, tmdbId: 1, title: 'Constructor', originalTitle: 'Constructor' }, { series: true, tmdbId: 2, title: 'toString', originalTitle: 'toString' }];
+  check('a title called Constructor', await attempt(() => app.trending.available({ movies: [film], series: [show] }).map((x) => x.item.id)), ['1']);
+  const now = Date.now();
+  const guide = new app.EpgGuide({ c: [[now - 60000, now + 60000, 'constructor', '']] }, {});
+  const found = (q) => app.searchGuide(guide, [{ id: '1', name: 'C', epgId: 'c', archiveDays: 0 }], new app.SearchQuery(q)).length;
+  check('a programme called so is found by its name alone', [found('zebra'), found('constructor')], [0, 1]);
+});
+
+await section(async () => {
+  const source = (trailer) => ({ movieDetail: async (m) => ({ ...m, trailer }) });
+  const film = { id: '2045', name: 'A', extension: 'mp4', year: 2019 };
+  const [a, b] = [source('AAAAAAAAAAA'), source('BBBBBBBBBBB')];
+  check("each provider's film has its own trailer", [await app.movieTrailer(a, film), await app.movieTrailer(b, film)], ['AAAAAAAAAAA', 'BBBBBBBBBBB']);
+  // TMDB, with a different video for each title looked for
+  const searched = [];
+  let down = false;
+  globalThis.fetch = async (url) => {
+    if (down) throw new Error('down');
+    const u = new URL(url);
+    const title = u.searchParams.get('query');
+    if (title === null) return Response.json({ results: [{ site: 'YouTube', type: 'Trailer', official: true, key: `video ${/\/movie\/(\d+)/.exec(u.pathname)[1]}` }] });
+    if (searched.indexOf(title) < 0) searched.push(title);
+    return Response.json({ results: [{ id: searched.indexOf(title), title }] });
+  };
+  const trailer = (title) => app.findTrailer({ series: false, title, year: 2019 });
+  check('two Korean films of a year are two', [await trailer('기생충 (2019)'), await trailer('엑시트 (2019)')], ['video 0', 'video 1']);
+  const plain = {};
+  down = true;
+  const before = await app.movieTrailer(plain, { ...film, name: 'Alien' });
+  down = false;
+  check('one not found because TMDB failed is looked for again', [before, await app.movieTrailer(plain, { ...film, name: 'Alien' })], [null, 'video 2']);
+});
+
+// ---- The guide's worker -------------------------------------------------------------------------
+
+await section(async () => {
+  // Sorting as V8 did before 7.0 (Chromium 69): equal ones in any order, here the last first
+  const real = Array.prototype.sort;
+  const unstable = function (by) {
+    return real.call(this.reverse(), by);
+  };
+  let answer = null;
+  globalThis.postMessage = (m) => (answer = m);
+  await load(`import './src/workers/xmltv';`);
+  const stamp = (ms) => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
+  const hour = 3600000;
+  const from = Math.floor(Date.now() / hour) * hour;
+  const programmes = (who) => Array.from({ length: 12 }, (_, i) => `<programme start="${stamp(from + i * hour)}" stop="${stamp(from + (i + 1) * hour)}" channel="c"><title>${who} ${i}</title></programme>`).join('');
+  const tell = (m) => self.onmessage({ data: { id: 1, ...m } });
+  tell({ op: 'start' });
+  tell({ op: 'chunk', bytes: new TextEncoder().encode(`<tv>${programmes('First')}${programmes('Second')}</tv>`) });
+  Array.prototype.sort = unstable;
+  tell({ op: 'end' });
+  Array.prototype.sort = real;
+  const kept = JSON.parse(answer.parts[0]).p.c.map((p) => p[2]);
+  check('of two programmes at the same time the first in the file stays, whatever the sort', kept, Array.from({ length: 12 }, (_, i) => `First ${i}`));
+});
+
+// ---- Sync ---------------------------------------------------------------------------------------
+
+await section(async () => {
+  const { syncService: sync, playlistStore, castRequest } = app;
+  // The account as the server keeps it, open: no sealing here
+  const account = { rev: 1, items: {}, puts: 0 };
+  const keys = { open: (_, p) => p, seal: (_, e) => JSON.parse(JSON.stringify(e)), itemId: (k) => k, fingerprint: (x) => `fp:${x}` };
+  const client = {
+    server: 'http://sync/',
+    clockAhead: null,
+    items: async (since) => ({ at: { rev: account.rev, epoch: 1 }, items: Object.keys(account.items).filter((id) => account.items[id].rev > since).map((id) => ({ id, payload: account.items[id].payload })) }),
+    put: async (items, base) => {
+      if (base !== undefined && base !== account.rev) throw new Error('stale');
+      account.puts++;
+      account.rev++;
+      for (const i of items) account.items[i.id] = { rev: account.rev, payload: i.payload };
+      return account.rev;
+    },
+    devices: async () => [{ id: 'tv', name: 'TV', current: true }],
+  };
+  // Another device's change
+  const elsewhere = (key, envelope) => (account.items[key] = { rev: ++account.rev, payload: envelope && { v: 2, key, ...envelope } });
+  const playlist = (name, at, id = 'abc') => elsewhere(`playlist/${id}`, { at, data: { id, name, type: 'xtream', url: 'http://h', username: id, password: 'p' } });
+  const names = () => playlistStore.playlists.map((p) => p.name);
+  sync.client = client;
+  sync.keys = keys;
+  const quiet = console.log;
+  const run = async () => {
+    console.log = () => {}; // what the app notes as it goes
+    await sync.syncOnce();
+    clearTimeout(sync.debounce);
+    clearTimeout(sync.lazy);
+    console.log = quiet;
+  };
+  const restart = () => {
+    playlistStore.playlists = JSON.parse(store.playlists || '[]');
+  };
+
+  // A playlist there is no room for, joining and once joined
+  playlist('First', 1000);
+  full = 'playlists';
+  await run();
+  check('joining with no room for a playlist: not joined, and nothing of it known', [names(), sync.state.joined, sync.state.playlists, account.puts], [[], false, {}, 0]);
+  full = null;
+  await run();
+  check('with room again it joins', [names(), sync.state.joined], [['First'], true]);
+  playlist('Second', 2000, 'def');
+  playlist('First, renamed', 2000);
+  full = 'playlists';
+  app.Library.load('abc', 'main').toggleFavorite({ kind: 'live', id: '1', title: 'News' });
+  await run();
+  check('no room for one that comes: what is here still goes', !!account.items['library/abc'], true);
+  restart();
+  await run();
+  check('and after a restart it was not deleted from the account', ['playlist/abc', 'playlist/def'].map((k) => account.items[k].payload.data && account.items[k].payload.data.name), ['First, renamed', 'Second']);
+  full = null;
+  await run();
+  check('with room again it comes', names(), ['First, renamed', 'Second']);
+  const puts = account.puts;
+  await run();
+  check('and then there is nothing more to say', [account.puts - puts, sync.state.rev === account.rev], [0, true]);
+
+  // Entries of a device with no name (the Flutter app in a browser)
+  const seen = { ref: { kind: 'movie', id: '1', title: 'Film' }, pos: 60000, dur: 600000, at: Date.now() - 1000, dev: '' };
+  const library = JSON.parse(JSON.stringify(account.items['library/abc'].payload.data));
+  elsewhere('library/abc', { data: { ...library, history: [seen] } });
+  const sentBefore = account.puts;
+  await run();
+  await run();
+  check("a nameless device's library is taken, and not sent back for ever", [app.Library.load('abc', 'main').history.length, account.puts - sentBefore], [1, 0]);
+
+  // A profile deleted elsewhere, and changed here since
+  app.profileStore.add('Leo');
+  const leo = app.profileStore.profiles[1];
+  app.Library.load('abc', leo.id).toggleFavorite({ kind: 'live', id: '1', title: 'News' });
+  await run();
+  const key = `library/abc@${leo.id}`;
+  const there = !!(account.items[key] || {}).payload;
+  elsewhere(key, null);
+  app.profileStore.update({ ...leo, name: 'Leo 2' });
+  await run();
+  check('a profile that survives its deletion has its library in the account again', [there, !!account.items[key].payload], [true, true]);
+
+  // "Send to", from devices whose clocks differ
+  const minute = 60000;
+  let n = 0;
+  castRequest.listen(() => n++);
+  const send = async (at, nonce) => {
+    n = 0;
+    castRequest.clear();
+    await sync.applyCast({ v: 'cast-1', key: 'cast/tv', at, ...(nonce ? { nonce } : {}), data: { playlist: 'abc', ref: { kind: 'live', id: '1', title: 'News' }, position: 0, from: 'Phone' } });
+    return n;
+  };
+  const now = Date.now();
+  check('a request is played once', [await send(now, 'a'), await send(now, 'a'), await send(now, 'b')], [1, 0, 1]);
+  check('one from an older version too', [await send(now + 1), await send(now + 1), await send(now + 2)], [1, 0, 1]);
+  check('after one from a clock ahead, those of the others still play', [await send(now + 10 * minute), await send(now + 3), await send(now, 'c')], [1, 1, 1]);
+  check('an old one is not', [await send(now - 3 * minute, 'd'), await send(now - 3 * minute)], [0, 0]);
+  client.clockAhead = -3 * minute; // this TV's clock is three minutes ahead
+  check("a TV with its clock ahead plays what was just sent, in the server's time", await send(now - 3 * minute, 'e'), 1);
+  check("and it is as recent by the TV's own clock", Math.abs(Date.now() - castRequest.value.at) < 5000, true);
+  check('and not what is old', await send(now - 6 * minute, 'f'), 0);
+
+  globalThis.fetch = async () => new Response('{"devices":[]}', { headers: { date: new Date(Date.now() + 5 * minute).toUTCString() } });
+  const real = new app.SyncClient('http://sync/');
+  await real.devices();
+  check("the server's clock is taken from its answers", Math.abs(real.clockAhead - 5 * minute) < 2000, true);
+});
+
+if (failed) {
+  console.log(`${failed} failed`);
+  process.exit(1);
+}
+console.log('all passed');
+process.exit(0);

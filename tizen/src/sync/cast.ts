@@ -9,7 +9,7 @@ export interface CastRequest {
   position: number; // ms
   /** The name of the device that sent it. */
   from: string;
-  /** When it was sent. */
+  /** When it was sent, by this TV's clock. */
   at: number;
 }
 

@@ -1,6 +1,8 @@
 // Playlists the user configured (app/lib/data/playlists.dart), in the same JSON shape, so sync
 // and backups move them between the two apps unchanged.
+import { t } from '../i18n';
 import { Notifier } from '../ui/components';
+import { toast } from '../ui/router';
 import { CombinedPart, CombinedSource } from './combined';
 import { M3uSource } from './m3u';
 import { ContentSource, SourceException } from './source';
@@ -121,7 +123,11 @@ export function xtreamLink(text: string): { server: string; username: string; pa
   const server = `${u.protocol}//${u.host}`;
   const user = u.searchParams.get('username') || '';
   const pass = u.searchParams.get('password') || '';
-  if (user && pass) return { server, username: user, password: pass };
+  if (user && pass) {
+    // The panel's own folder stays too ("http://host/panel/get.php")
+    const folder = u.pathname.replace(/\/(get|player_api|xmltv)\.php$/, '').replace(/\/+$/, '');
+    return { server: server + folder, username: user, password: pass };
+  }
   // A bare "%" (a password with one) is no escape: that segment stays as it is, as Dart's Uri does
   const decode = (x: string) => {
     try {
@@ -229,6 +235,8 @@ export async function verifyPlaylist(p: Playlist): Promise<void> {
   if (source instanceof XtreamSource) await source.login();
 }
 
+let storageTold = false;
+
 /**
  * Playlists saved on this TV. A web app has no keystore: they live in the app's own storage,
  * which no other app can read.
@@ -238,8 +246,18 @@ class PlaylistStore extends Notifier {
   playlists: Playlist[] = read(PlaylistStore.key);
 
   private save(list: Playlist[]): void {
+    // Stored first: when there is no room for it (this throws), nothing changed here either. One only
+    // in memory would be gone after a restart, which sync takes for the user deleting it
+    try {
+      localStorage.setItem(PlaylistStore.key, JSON.stringify(list));
+    } catch (e) {
+      if (!storageTold) {
+        storageTold = true; // once: sync tries again every minute
+        toast(t('storageFull'));
+      }
+      throw e;
+    }
     this.playlists = list;
-    localStorage.setItem(PlaylistStore.key, JSON.stringify(list));
     this.notify();
   }
 

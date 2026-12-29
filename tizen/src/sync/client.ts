@@ -53,6 +53,12 @@ const LIVE_PROTOCOL = 'capy-sync';
 type Json = Record<string, unknown>;
 
 export class SyncClient {
+  /**
+   * How far the server's clock is ahead of this TV's (ms), by its last answer; null while there is
+   * none, or where a browser does not show its date. For what devices with different clocks compare.
+   */
+  clockAhead: number | null = null;
+
   constructor(readonly server: string, public token: string | null = null) {}
 
   /**
@@ -211,6 +217,8 @@ export class SyncClient {
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: abort.signal,
       });
+      const date = Date.parse(res.headers.get('date') || '');
+      if (!isNaN(date)) this.clockAhead = date - Date.now();
       text = await res.text();
     } catch {
       throw new SyncException('network');

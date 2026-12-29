@@ -551,9 +551,9 @@ class SyncService extends Notifier {
       // Changes here are noted before fetching, so they are not taken for older ones; when
       // joining, what the account has comes first
       if (!joining) this.scan(keys);
-      await this.pull(client, keys);
+      const rev = await this.pull(client, keys);
       if (joining) this.scan(keys);
-      await this.push(client, keys);
+      await this.push(client, keys, rev);
       if (client !== this.client) return; // signed out meanwhile
       this._lastSync = new Date();
       this.setStatus('synced');
@@ -618,7 +618,11 @@ class SyncService extends Notifier {
     }
   }
 
-  private async pull(client: SyncClient, keys: SyncKeys): Promise<void> {
+  /** The playlists of the account the last pull had no room to store here, by sync id. */
+  private unstored: Record<string, true> = {};
+
+  /** Fetches what changed elsewhere. Returns the account's revision then, which push writes on top of. */
+  private async pull(client: SyncClient, keys: SyncKeys): Promise<number> {
     let changes = await client.items(this.state.rev);
     if (this.check(changes.at)) {
       changes = await client.items(0);
@@ -628,8 +632,12 @@ class SyncService extends Notifier {
     const libraries: Json[] = [];
     const casts: Json[] = [];
     let profiles: Json | null = null;
+    const deleted: Record<string, true> = {};
     for (const item of changes.items) {
-      if (item.payload === null) continue;
+      if (item.payload === null) {
+        deleted[item.id] = true;
+        continue;
+      }
       try {
         const envelope = keys.open(item.id, item.payload) as Json;
         const key = envelope.key;
@@ -642,6 +650,11 @@ class SyncService extends Notifier {
         log(`sync: skipped an item that does not open: ${e}`);
       }
     }
+    // The server no longer has these libraries: one whose profile or playlist is still here (changed
+    // here after another device deleted it) goes to it again
+    for (const id of Object.keys(this.state.libraries)) {
+      if (deleted[keys.itemId(`library/${id}`)]) delete this.state.libraries[id];
+    }
     // Playlists that are here under their own id first, so those found by provider account
     // (when joining) cannot take their place
     const here: Record<string, true> = {};
@@ -649,6 +662,7 @@ class SyncService extends Notifier {
     const id = (e: Json) => (e.key as string).slice((e.key as string).indexOf('/') + 1);
     const ordered = playlists.filter((e) => here[id(e)]).concat(playlists.filter((e) => !here[id(e)]));
     this.applying = true;
+    this.unstored = {};
     try {
       // Profiles first: libraries belong to them
       // Each on its own: one this TV cannot take (a newer version's, or damaged) is left, and the
@@ -672,9 +686,16 @@ class SyncService extends Notifier {
     } finally {
       this.applying = false;
     }
-    this.state.rev = changes.at.rev;
-    this.state.joined = true;
-    this.saveState();
+    // With a playlist missing for lack of room, what came is asked for again next time: were it
+    // taken for one that is known, its absence would be the user deleting it, everywhere
+    if (Object.keys(this.unstored).length) {
+      this.saveState();
+      if (!this.state.joined) throw new Error('no room for the playlists of the account');
+    } else {
+      this.state.rev = changes.at.rev;
+      this.state.joined = true;
+      this.saveState();
+    }
     // After the playlists: the one a request is in may have just come
     for (const e of casts) {
       try {
@@ -683,21 +704,27 @@ class SyncService extends Notifier {
         log(`sync: skipped a request it cannot take: ${x}`);
       }
     }
+    return changes.at.rev;
   }
 
   private me: Device | null = null; // this TV, as the account knows it
-  private castAt = 0; // the last request played here, so none plays twice
+  private castLast: unknown = null; // the last request played here, so none plays twice
 
   /** A request found in the account: played here if it is for this TV, and new. */
   private async applyCast(e: Json): Promise<void> {
-    const at = e.at as number;
     const data = e.data as Json;
-    if (at <= this.castAt || Date.now() - at > CAST_FOR) return;
+    // Its own random mark; one from an older version has only its time, equal in a repeat
+    const which = typeof e.nonce === 'string' ? e.nonce : e.at;
+    // Its age in the server's time, in which it is stamped, as the clocks of two devices may be
+    // minutes apart; in this TV's while the server's is not known. Never less than none
+    const age = Math.max(0, Date.now() + (this.client!.clockAhead || 0) - (e.at as number));
+    if (which === this.castLast || age > CAST_FOR) return;
+    const at = Date.now() - age;
     if (!this.me) this.me = (await this.client!.devices()).filter((d) => d.current)[0] || null;
     if (!this.me || e.key !== `cast/${this.me.id}`) return;
     const playlist = playlistStore.playlists.filter((p) => this.syncId(p) === data.playlist)[0];
     if (!playlist) return;
-    this.castAt = at;
+    this.castLast = which;
     castRequest.put({ playlistId: playlist.id, ref: data.ref as MediaRef, position: (data.position as number) || 0, from: String(data.from), at });
   }
 
@@ -708,26 +735,44 @@ class SyncService extends Notifier {
     const list = playlistStore.playlists;
     let local = list.filter((p) => this.syncId(p) === id)[0];
     if (e.deleted === true) {
-      this.state.playlists[id] = { at, deleted: true };
+      const gone = local;
       // When joining, what is here stays, and goes back to the account
-      if (local && this.state.joined) playlistStore.remove(local);
+      if (gone && this.state.joined && !this.store(id, () => playlistStore.remove(gone))) return;
+      this.state.playlists[id] = { at, deleted: true };
       return;
     }
     const remote = playlistFromJson(e.data as Json);
-    this.state.playlists[id] = { at, fp: keys.fingerprint(content(remote)) };
     const p = this.incoming(remote, list);
+    let joins = false;
     if (!local && !this.state.joined) {
       // Joining: the same provider account here is the same playlist, from now on under its id
       local = list.filter((x) => sameAccount(x, p) && this.syncId(x) === x.id && !has(this.state.playlists, x.id))[0];
-      if (local) this.state.ids[local.id] = id;
+      joins = !!local;
     }
     if (!local) {
       // Under the same id as elsewhere, unless a playlist here has it already
       const localId = list.some((x) => x.id === id) ? newId() : id;
+      if (!this.store(id, () => playlistStore.add({ ...p, id: localId }))) return;
       if (localId !== id) this.state.ids[localId] = id;
-      playlistStore.add({ ...p, id: localId });
-    } else if (content(this.outgoing(local)) !== content(remote)) {
-      playlistStore.update({ ...p, id: local.id }); // the local id keeps its library
+    } else {
+      const had = local;
+      // The local id keeps its library
+      if (content(this.outgoing(had)) !== content(remote) && !this.store(id, () => playlistStore.update({ ...p, id: had.id }))) return;
+      if (joins) this.state.ids[had.id] = id;
+    }
+    // Known only once it is here
+    this.state.playlists[id] = { at, fp: keys.fingerprint(content(remote)) };
+  }
+
+  /** Stores a change to the playlist [id] of the account; false, and noted in [unstored], when there is no room. */
+  private store(id: string, change: () => void): boolean {
+    try {
+      change();
+      return true;
+    } catch (x) {
+      log(`sync: no room for a playlist: ${x}`);
+      this.unstored[id] = true;
+      return false;
     }
   }
 
@@ -737,17 +782,18 @@ class SyncService extends Notifier {
     const local = playlistStore.playlists.filter((p) => this.syncId(p) === playlist)[0];
     if (!local) return; // the playlist was removed here
     if (!profileStore.profiles.some((p) => p.id === profile)) return; // so was the profile
-    this.state.libraries[id] = keys.fingerprint(JSON.stringify(remote)); // what the server has
+    this.state.libraries[id] = keys.fingerprint(JSON.stringify(asKept(remote))); // what the server has
     openLibrary(local.id, profile).merge(remote); // anything only here goes out in the push
   }
 
-  private async push(client: SyncClient, keys: SyncKeys): Promise<void> {
+  /** Sends what changed here on top of [base], the revision fetched. */
+  private async push(client: SyncClient, keys: SyncKeys, base: number): Promise<void> {
     const items: RemoteItem[] = [];
     const done: (() => void)[] = [];
     const playlists = playlistStore.playlists;
     for (const id of Object.keys(this.state.playlists)) {
       const known = this.state.playlists[id];
-      if (!known.dirty) continue;
+      if (!known.dirty || this.unstored[id]) continue; // the account's is newer, with no room here
       const p = known.deleted ? undefined : playlists.filter((x) => this.syncId(x) === id)[0];
       if (!known.deleted && !p) continue;
       const key = `playlist/${id}`;
@@ -800,9 +846,9 @@ class SyncService extends Notifier {
     }
     if (!items.length) return;
     // Only on top of what was fetched: if another device wrote since, this fails as stale
-    const rev = await client.put(items, this.state.rev);
+    const rev = await client.put(items, base);
     done.forEach((f) => f());
-    this.state.rev = rev;
+    if (!Object.keys(this.unstored).length) this.state.rev = rev;
     this.saveState();
   }
 
@@ -876,6 +922,22 @@ function openLibrary(playlistId: string, profileId: string): Library {
     // No playlist open
   }
   return open && open.playlistId === playlistId && open.profileId === profileId ? open : Library.load(playlistId, profileId);
+}
+
+/**
+ * A library from the account as it is kept here: entries watched on a device with no name (the
+ * Flutter app in a browser, dev: "") without one. Compared as it came, it would differ from the
+ * one here for ever, and the two devices send each other theirs without end.
+ */
+function asKept(remote: Json): Json {
+  if (!Array.isArray(remote.history)) return remote;
+  const history = (remote.history as Json[]).map((h) => {
+    if (!h || h.dev !== '') return h;
+    const out = { ...h };
+    delete out.dev;
+    return out;
+  });
+  return { ...remote, history };
 }
 
 const libraryId = (playlist: string, profile: string) => (profile === mainProfileId ? playlist : `${playlist}@${profile}`);

@@ -129,6 +129,8 @@ jobs:
         run: node node_modules/typescript/bin/tsc --noEmit -p .
       - name: What is on, asked of the provider
         run: node scripts/airing-test.mjs
+      - name: What providers and the account send
+        run: node scripts/data-test.mjs
       - name: The remote's focus
         run: node scripts/focus-test.mjs
       - name: The player
