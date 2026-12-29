@@ -1064,6 +1064,101 @@ void main() {
       other.close();
     });
 
+    test('a server restored long before this device came back: nothing of either is lost, nor undone', () async {
+      final server = await _Restorable.start();
+      addTearDown(server.stop);
+      final keys = SyncKeys.random();
+      FlutterSecureStorage.setMockInitialValues(server.account(keys));
+      Playlist list(String id) => Playlist(id: id, name: id, type: PlaylistType.m3u, url: 'http://lists.test/$id.m3u');
+      Future<Map<String, dynamic>?> read(String key) async {
+        final id = await keys.itemId(key), payload = server.items[id]?.payload;
+        return payload == null ? null : await keys.open(id, payload) as Map<String, dynamic>;
+      }
+
+      final store = PlaylistStore.instance;
+      await store.add(list('kept'));
+      await store.add(list('removed'));
+      final sync = SyncService.instance;
+      addTearDown(sync.signOut);
+      await sync.start();
+      await sync.syncNow();
+      expect(sync.status, SyncStatus.synced);
+
+      // A server from before generations says none, and the first one it says is only noted
+      final before = server.rev;
+      server.generation = 'one';
+      await sync.syncNow();
+      expect((server.rev, server.asked), (before, before));
+
+      final (backupRev, backup) = (server.rev, {...server.items});
+      await store.add(list('added'));
+      await store.remove(list('removed'));
+      await (await Library.load('kept', mainProfileId)).toggleFavorite(_movie);
+      await sync.syncNow();
+      final seen = server.rev;
+      expect(seen, greaterThan(backupRev));
+      await sync.closeForTests();
+
+      // Restored while this device was off, and written to by another one until past what it had seen
+      server
+        ..generation = 'two'
+        ..rev = backupRev + 1
+        ..items = {...backup};
+      final id = await keys.itemId('playlist/late');
+      server.items[id] = (
+        rev: server.rev,
+        payload: await keys.seal(id, {
+          'v': 2,
+          'key': 'playlist/late',
+          'at': _ago(Duration.zero),
+          'data': list('late').toJson(),
+        }),
+      );
+      server.rev = seen + 10;
+
+      await sync.start();
+      await sync.syncNow();
+      expect(sync.status, SyncStatus.synced);
+      expect([for (final p in await store.load()) p.id], ['kept', 'added', 'late']);
+      expect((await read('playlist/removed'))!['deleted'], isTrue, reason: 'the removal goes to it again');
+      expect((await read('playlist/added'))!['data']['name'], 'added');
+      final library = Library.fromJson((await read('library/kept'))!['data'] as Map<String, dynamic>);
+      expect(library.isFavorite(_movie), isTrue);
+
+      // Once: neither again, nor when an older server is put back for a while
+      final settled = server.rev;
+      for (final generation in ['two', null, 'two']) {
+        server.generation = generation;
+        await sync.syncNow();
+        expect((server.rev, server.asked), (settled, settled), reason: '$generation');
+      }
+    });
+
+    test('a password this device cannot read is not sent empty to a restored server', () async {
+      final server = await _Restorable.start();
+      addTearDown(server.stop);
+      final keys = SyncKeys.random();
+      final id = await keys.itemId('playlist/x1');
+      FlutterSecureStorage.setMockInitialValues(server.account(keys));
+      final store = PlaylistStore.instance;
+      await store.add(_provider);
+      final sync = SyncService.instance;
+      addTearDown(sync.signOut);
+      server.generation = 'one';
+      await sync.start();
+      await sync.syncNow();
+      final sent = server.items[id]!;
+      await sync.closeForTests();
+
+      FlutterSecureStorage.setMockInitialValues(server.account(keys)); // the passwords are gone
+      store.reset();
+      server.generation = 'two';
+      await sync.start();
+      await sync.syncNow();
+      expect((await store.load()).single.password, '');
+      expect(server.items[id], sent);
+    });
+
     test('leaving the app sends the progress that was waiting', () async {
       if (server == null) return markTestSkipped('no sync server');
       final wait = SyncService.quietDelay;
@@ -1330,6 +1425,61 @@ class _Proxy {
     req.response.headers.contentType = answer.headers.contentType;
     req.response.headers.date = DateTime.now().add(_ahead);
     await answer.pipe(req.response);
+  }
+}
+
+/// The items of a sync server with one account, which a test can take back in time.
+class _Restorable {
+  _Restorable._(this._server);
+
+  static Future<_Restorable> start() async {
+    final it = _Restorable._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    it._server.listen(it._answer);
+    return it;
+  }
+
+  final HttpServer _server;
+  String? generation;
+  var rev = 0;
+  var items = <String, ({int rev, String? payload})>{};
+  var asked = -1; // the revision changes were last asked from
+
+  Uri get url => Uri.parse('http://127.0.0.1:${_server.port}/');
+
+  Future<void> stop() => _server.close(force: true);
+
+  /// What secure storage has on a device signed in here.
+  Map<String, String> account(SyncKeys keys) => {
+    'sync.account': jsonEncode({'server': '$url', 'email': 'mia@example.com', 'token': 't', 'keys': keys.toJson()}),
+  };
+
+  Future<void> _answer(HttpRequest req) async {
+    final body = await utf8.decodeStream(req);
+    Map<String, dynamic>? answer;
+    if (req.uri.path == '/v1/items' && req.method == 'GET') {
+      final since = asked = int.parse(req.uri.queryParameters['since']!);
+      answer = {
+        'rev': rev,
+        'epoch': 1,
+        'generation': ?generation,
+        'items': [
+          for (final MapEntry(key: id, value: i) in items.entries)
+            if (i.rev > since) {'id': id, 'rev': i.rev, 'deleted': i.payload == null, 'payload': ?i.payload},
+        ],
+      };
+    } else if (req.uri.path == '/v1/items') {
+      final j = jsonDecode(body) as Map<String, dynamic>;
+      if (j['base'] == rev) {
+        rev++;
+        for (final i in j['items'] as List) {
+          items[i['id'] as String] = (rev: rev, payload: i['payload'] as String?);
+        }
+        answer = {'rev': rev};
+      }
+    }
+    req.response.statusCode = answer == null ? 404 : 200;
+    if (answer != null) req.response.write(jsonEncode(answer));
+    await req.response.close();
   }
 }
 

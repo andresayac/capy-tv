@@ -83,7 +83,11 @@ CREATE TABLE IF NOT EXISTS items (
 	PRIMARY KEY (account_id, id)
 );
 CREATE INDEX IF NOT EXISTS items_by_rev ON items(account_id, rev);
+CREATE TABLE IF NOT EXISTS generation (id TEXT NOT NULL);
 `
+
+// newGeneration is what the generation table has in its one row: random, so no two are the same.
+const newGeneration = `lower(hex(randomblob(8)))`
 
 // OpenStore opens (or creates) the database at path; ":memory:" keeps it in memory (tests).
 func OpenStore(path string) (*Store, error) {
@@ -104,6 +108,12 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := addColumns(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// One with none is new, or a backup that was put back (see Backup): either way it starts its own
+	_, err = db.Exec(`INSERT INTO generation (id) SELECT ` + newGeneration + ` WHERE NOT EXISTS (SELECT 1 FROM generation)`)
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -138,21 +148,60 @@ func (s *Store) Close() error { return s.db.Close() }
 // The server may keep running meanwhile. A path with no database is an error: opened as the server
 // opens it, a wrong one would make an empty database, and an empty copy of it, and say nothing.
 // Says how many accounts the copy has.
+//
+// The copy has no generation: opened as the database, it gets a new one, and so again each time it is
+// put back. That tells the devices it was restored, as its revisions may have passed theirs by then.
 func Backup(path, target string) (accounts int, err error) {
-	if _, err := os.Stat(path); err != nil {
-		return 0, fmt.Errorf("no database at %s: %w", path, err)
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(5000)")
+	db, accounts, err := openExisting(path)
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
+	if _, err := db.Exec(`VACUUM INTO ?`, target); err != nil {
+		return 0, err
+	}
+	if _, err = db.Exec(`ATTACH DATABASE ? AS copy`, target); err == nil {
+		_, err = db.Exec(`DROP TABLE IF EXISTS copy.generation`)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("the copy in %s is not finished, delete it: %w", target, err)
+	}
+	return accounts, nil
+}
+
+// Restored gives the database at path a new generation, for one put back by other means than a copy
+// of Backup's: nothing in it tells. Says how many accounts it has.
+func Restored(path string) (accounts int, err error) {
+	db, accounts, err := openExisting(path)
+	if err != nil {
+		return 0, err
+	}
+	db.Close()
+	store, err := OpenStore(path) // it may be from a version that had no generations
+	if err != nil {
+		return 0, err
+	}
+	defer store.Close()
+	_, err = store.db.Exec(`UPDATE generation SET id = ` + newGeneration)
+	return accounts, err
+}
+
+// openExisting opens the database at path as it is, with one connection, and counts its accounts.
+func openExisting(path string) (db *sql.DB, accounts int, err error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, 0, fmt.Errorf("no database at %s: %w", path, err)
+	}
+	db, err = sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, 0, err
+	}
+	db.SetMaxOpenConns(1)
 	// Nothing changed in it either (no schema made or columns added): it is only read
 	if err := db.QueryRow(`SELECT COUNT(*) FROM accounts`).Scan(&accounts); err != nil {
-		return 0, fmt.Errorf("%s is no sync database: %w", path, err)
+		db.Close()
+		return nil, 0, fmt.Errorf("%s is no sync database: %w", path, err)
 	}
-	_, err = db.Exec(`VACUUM INTO ?`, target)
-	return accounts, err
+	return db, accounts, nil
 }
 
 func (s *Store) now() int64 { return s.clock().UnixMilli() }
@@ -306,16 +355,21 @@ func (s *Store) Sessions(ctx context.Context, accountID int64) ([]Session, error
 }
 
 // Revision is where an account stands: its latest revision, and its epoch, which tells this
-// account apart from an earlier one with the same email (it is when the account was created).
+// account apart from an earlier one with the same email (it is when the account was created). And the
+// generation of the whole database, another one once it was restored from a backup: its revisions are
+// then not the ones the devices saw under the same numbers.
 type Revision struct {
-	Rev   int64 `json:"rev"`
-	Epoch int64 `json:"epoch"`
+	Rev        int64  `json:"rev"`
+	Epoch      int64  `json:"epoch"`
+	Generation string `json:"generation"`
 }
+
+const selectRevision = `SELECT rev, created, (SELECT id FROM generation) FROM accounts WHERE id = ?`
 
 // Revision of the account; zero when there is none.
 func (s *Store) Revision(ctx context.Context, accountID int64) (Revision, error) {
 	var r Revision
-	err := s.db.QueryRowContext(ctx, `SELECT rev, created FROM accounts WHERE id = ?`, accountID).Scan(&r.Rev, &r.Epoch)
+	err := s.db.QueryRowContext(ctx, selectRevision, accountID).Scan(&r.Rev, &r.Epoch, &r.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Revision{}, nil
 	}
@@ -331,7 +385,7 @@ func (s *Store) Changes(ctx context.Context, accountID, since int64) (Revision, 
 	}
 	defer tx.Rollback()
 	var r Revision
-	err = tx.QueryRowContext(ctx, `SELECT rev, created FROM accounts WHERE id = ?`, accountID).Scan(&r.Rev, &r.Epoch)
+	err = tx.QueryRowContext(ctx, selectRevision, accountID).Scan(&r.Rev, &r.Epoch, &r.Generation)
 	if err != nil {
 		return Revision{}, nil, err
 	}

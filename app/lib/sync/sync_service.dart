@@ -402,12 +402,17 @@ class SyncService extends ChangeNotifier {
   bool _check(Revision at) {
     if (_state.epoch != 0 && at.epoch != _state.epoch) {
       // Another account under this email (deleted and created again): join it afresh
-      _state = _SyncState()..epoch = at.epoch;
+      _state = _SyncState()
+        ..epoch = at.epoch
+        ..generation = at.generation;
       return true;
     }
     _state.epoch = at.epoch;
-    if (at.rev < _state.rev) {
-      // The server lost changes (restored from a backup): everything goes to it again
+    final known = _state.generation;
+    _state.generation = at.generation ?? known;
+    if (at.rev < _state.rev || (known != null && _state.generation != known)) {
+      // The server lost changes (restored from a backup): everything goes to it again. Its revisions
+      // tell only while they are behind: once others wrote enough, the generation does
       _state.rebase();
       return true;
     }
@@ -877,6 +882,7 @@ class SyncService extends ChangeNotifier {
       if (!known.dirty) continue;
       final p = known.deleted ? null : playlists.where((p) => _syncId(p) == id).firstOrNull;
       if (!known.deleted && p == null) continue;
+      if (p != null && PlaylistStore.instance.lostPasswords.contains(p.id)) continue; // as in _scan
       final key = 'playlist/$id', itemId = await keys.itemId(key);
       final envelope = {
         'v': _version,
@@ -990,6 +996,7 @@ class _SyncState {
     if (j == null || j['v'] != _version) return _SyncState(); // older: join again
     return _SyncState()
       ..epoch = j['epoch'] as int
+      ..generation = j['generation'] as String?
       ..rev = j['rev'] as int
       ..webReader = j['webReader'] as int? ?? 0
       ..playlistFields = j['playlistFields'] as int? ?? 0
@@ -1004,6 +1011,7 @@ class _SyncState {
   }
 
   var epoch = 0; // which account, among those that had this email
+  String? generation; // the server's, as last seen: another one once it was restored from a backup
   var rev = 0; // the account's revision this device has caught up with
   var webReader = 0; // 1: can read the gzip-compressed items in browsers
   var playlistFields = 1; // 0: saved by a version that compared only some of a playlist's settings
@@ -1024,6 +1032,7 @@ class _SyncState {
   Map<String, dynamic> toJson() => {
     'v': _version,
     'epoch': epoch,
+    'generation': ?generation,
     'rev': rev,
     'webReader': webReader,
     'playlistFields': playlistFields,

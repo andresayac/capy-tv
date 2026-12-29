@@ -218,7 +218,7 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request) {
 	if !ok(w, err) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "rev": rev.Rev, "epoch": rev.Epoch})
+	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "rev": rev.Rev, "epoch": rev.Epoch, "generation": rev.Generation})
 }
 
 // signIn takes the auth key of the password or, for a forgotten one, of the recovery key, and
@@ -273,7 +273,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 	if !ok(w, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "rev": rev.Rev, "epoch": rev.Epoch, "keys": keys})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "rev": rev.Rev, "epoch": rev.Epoch, "generation": rev.Generation, "keys": keys})
 }
 
 // setPassword replaces the password: what proves it, and the account's keys wrapped with it. It
@@ -407,7 +407,7 @@ func (a *API) items(w http.ResponseWriter, r *http.Request, au auth) {
 	if !ok(w, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rev": rev.Rev, "epoch": rev.Epoch, "items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"rev": rev.Rev, "epoch": rev.Epoch, "generation": rev.Generation, "items": items})
 }
 
 func (a *API) putItems(w http.ResponseWriter, r *http.Request, au auth) {

@@ -329,7 +329,9 @@ Or stop the server and copy `sync.db*`.
 
 To restore, stop the server, **delete `sync.db-wal` and `sync.db-shm`** if they are there, and put
 the copy in place of `sync.db`. Left behind (after a power cut or a crash), SQLite would apply that
-old `-wal` onto the copy and damage it. With Docker, whose image has no shell, through a helper
+old `-wal` onto the copy and damage it. If the copy was not made by `sync-server backup` (`sync.db`
+copied by hand, a snapshot of the disk), run `sync-server restored` before starting the server, with
+the same `DATA`: nothing in such a copy tells it is one. With Docker, whose image has no shell, through a helper
 container (the volume is `server_sync-data` with docker compose, `capy-tv-sync` with docker run):
 
 ```sh
@@ -337,17 +339,22 @@ container (the volume is `server_sync-data` with docker compose, `capy-tv-sync` 
 docker compose stop sync
 docker run --rm -v server_sync-data:/data -v "$PWD":/b alpine sh -c \
   'rm -f /data/sync.db-wal /data/sync.db-shm && cp /b/backup.db /data/sync.db && chown 65532:65532 /data/sync.db'
+docker compose run --rm sync restored   # only for a copy made by hand
 docker compose start sync
 
 # with docker run, as above
 docker stop capy-tv-sync
 docker run --rm -v capy-tv-sync:/data -v "$PWD":/b alpine sh -c \
   'rm -f /data/sync.db-wal /data/sync.db-shm && cp /b/backup.db /data/sync.db && chown 65532:65532 /data/sync.db'
+docker run --rm -v capy-tv-sync:/data ghcr.io/andresayac/capy-tv-sync:latest restored   # only for a copy made by hand
 docker start capy-tv-sync
 ```
 
-Devices notice that the server went back in time and send it what it is missing. Apart from emails
-and device names, the contents are encrypted.
+Devices notice that the server was restored, also the ones that come back long after, and send it
+what it is missing: what was deleted since the backup stays deleted. Devices with an older version
+of the app only notice while the server is still behind what they had seen: open those soon after.
+
+Apart from emails and device names, the contents are encrypted.
 
 ## The app
 
@@ -379,8 +386,14 @@ account (its first sync), what the account has comes first, a provider account i
 becomes the same playlist, and its other playlists are added to the account.
 
 The epoch tells an account apart from an earlier one with the same email (deleted, then created
-again). A device that sees another epoch, or a revision lower than the one it had seen, joins
-again and sends everything.
+again). A device that sees another epoch joins again.
+
+The generation tells a database apart from the same one before it was restored from a backup, whose
+revisions had the same numbers for other changes. It is random, made when a database that has none is
+opened (a copy of `sync-server backup` has none), or by `sync-server restored`. A device that sees
+another generation than the one it had noted, or a revision lower than the one it had seen, fetches
+everything and sends everything again, deletions included. With none noted yet, it only notes it.
+Clients must do without it: older servers send none.
 
 ## API
 
@@ -390,14 +403,14 @@ URL.
 | Call | Body → answer |
 |---|---|
 | `GET /healthz` | `ok` |
-| `POST /v1/accounts` | `{email, authKey, recoveryKey, passwordKeys, recoveryKeys, device, invite?}` → 201 `{token, rev, epoch}` · 403 `invite` · 409 `exists` · 429 |
-| `POST /v1/sessions` | `{email, authKey, device}` or `{email, recoveryKey, device}` → `{token, rev, epoch, keys}`: the account keys locked with that secret · 401 `credentials` · 429 |
+| `POST /v1/accounts` | `{email, authKey, recoveryKey, passwordKeys, recoveryKeys, device, invite?}` → 201 `{token, rev, epoch, generation}` · 403 `invite` · 409 `exists` · 429 |
+| `POST /v1/sessions` | `{email, authKey, device}` or `{email, recoveryKey, device}` → `{token, rev, epoch, generation, keys}`: the account keys locked with that secret · 401 `credentials` · 429 |
 | `PUT /v1/account/password` | `{proof, authKey, passwordKeys}` → 204: a new password; `proof` is the auth key of the current one or of the recovery key. Signs the other devices out · 403 `credentials` · 429 |
 | `PUT /v1/account/recovery` | `{proof, recoveryKey, recoveryKeys}` → 204: a new recovery key · 403 `credentials` · 429 |
 | `DELETE /v1/sessions/current` | → 204 (signs this device out) |
 | `GET /v1/devices` | → `{devices: [{id, device, created, seen, current}]}` |
 | `DELETE /v1/devices/{id}` | → 204: signs another device of the account out · 404 |
-| `GET /v1/items?since=N` | → `{rev, epoch, items: [{id, rev, deleted, payload?}]}`: what changed after revision N |
+| `GET /v1/items?since=N` | → `{rev, epoch, generation, items: [{id, rev, deleted, payload?}]}`: what changed after revision N |
 | `PUT /v1/items` | `{base?, items: [{id, payload} or {id, deleted: true}]}` → `{rev}`: one new revision for the whole batch · 409 `stale` when the account is no longer at revision `base` · 413 `quota` |
 | `DELETE /v1/account` | → 204 (removes the account, its sessions and items) |
 | `GET /v1/live` | WebSocket: `{"type":"hello","rev":n}`, then `{"type":"changed","rev":n}` whenever another device writes |

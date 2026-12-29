@@ -296,6 +296,12 @@ func TestTheEpochTellsARecreatedAccountApart(t *testing.T) {
 	expect(t, "a new account, a new epoch", again["epoch"] != epoch, true)
 	_, session := s.call("POST", "/v1/sessions", creds, "")
 	expect(t, "signing in says it too", session["epoch"], again["epoch"])
+	// The generation is the database's, not the account's
+	generation, _ := first["generation"].(string)
+	expect(t, "a generation", generation != "", true)
+	for _, answer := range []map[string]any{changes, again, session} {
+		expect(t, "the same everywhere", answer["generation"], any(generation))
+	}
 }
 
 func TestNothingWithoutAValidSessionAndAccountsSeeOnlyTheirOwnItems(t *testing.T) {
@@ -571,6 +577,59 @@ func TestBackupIsACopyThatOpens(t *testing.T) {
 	expect(t, "a second backup over it", err != nil, true)
 	_, err = Backup(dir+"/wrong.db", dir+"/empty.db")
 	expect(t, "a path with no database", err != nil, true)
+	_, err = os.Stat(dir + "/wrong.db")
+	expect(t, "and none made there", os.IsNotExist(err), true)
+}
+
+func TestARestoredDatabaseHasAnotherGeneration(t *testing.T) {
+	dir := t.TempDir()
+	path, saved := dir+"/sync.db", dir+"/backup.db"
+	ctx := context.Background()
+	var id int64
+	generation := func(path string) string { // of the database there, opened as the server does
+		t.Helper()
+		store, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if id == 0 {
+			id, _, _ = store.CreateAccount(ctx, "ana@example.com", Account{AuthHash: []byte("hash"), AuthSalt: []byte("salt"), RecoveryHash: []byte("hash")})
+		}
+		at, err := store.Revision(ctx, id)
+		if err != nil || at.Generation == "" {
+			t.Fatal(at, err)
+		}
+		return at.Generation
+	}
+	first := generation(path)
+	expect(t, "the same after a restart", generation(path), first)
+	if _, err := Backup(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "and after a backup", generation(path), first)
+	raw, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{first: true}
+	for _, name := range []string{"/restored.db", "/again.db"} { // the same copy, put back twice
+		if err := os.WriteFile(dir+name, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := generation(dir + name)
+		expect(t, name+": another", seen[got], false)
+		expect(t, name+": and it stays", generation(dir+name), got)
+		seen[got] = true
+	}
+
+	// One copied by hand has nothing that tells, until it is said
+	if accounts, err := Restored(path); err != nil || accounts != 1 {
+		t.Fatal(accounts, err)
+	}
+	expect(t, "said by hand: another", seen[generation(path)], false)
+	_, err = Restored(dir + "/wrong.db")
+	expect(t, "of no database", err != nil, true)
 	_, err = os.Stat(dir + "/wrong.db")
 	expect(t, "and none made there", os.IsNotExist(err), true)
 }

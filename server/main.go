@@ -24,6 +24,7 @@
 //
 // "server healthcheck" asks a running server on PORT whether it is up (exit code 0 or 1), for containers.
 // "server backup FILE" writes a consistent copy of DATA to FILE, also while the server runs.
+// "server restored" says DATA was put back from an older copy, made by other means than that one.
 // Run it behind HTTPS (Caddy, Traefik, nginx...): see README.md.
 package main
 
@@ -66,6 +67,14 @@ func main() {
 		if st, err := os.Stat(os.Args[2]); err == nil {
 			log.Printf("backup of %s in %s: %d accounts, %d bytes", path, os.Args[2], accounts, st.Size())
 		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "restored" {
+		accounts, err := syncserver.Restored(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s taken as restored: the devices of its %d accounts will send what it is missing", path, accounts)
 		return
 	}
 	if path != ":memory:" {

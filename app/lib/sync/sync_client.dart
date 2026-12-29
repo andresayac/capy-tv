@@ -42,8 +42,14 @@ class RemoteItem {
 typedef Device = ({String id, String name, DateTime seen, bool current});
 
 /// Where an account stands: its latest [rev]ision, and its [epoch], which tells it apart from an
-/// earlier account with the same email.
-typedef Revision = ({int rev, int epoch});
+/// earlier account with the same email. And the server's [generation], another one once it was
+/// restored from a backup; null from an older server, which does not say.
+typedef Revision = ({int rev, int epoch, String? generation});
+
+String? _generation(Map<String, dynamic> j) => switch (j['generation']) {
+  final String g when g.isNotEmpty => g,
+  _ => null,
+};
 
 /// The sync server's HTTP API (see server/README.md).
 class SyncClient {
@@ -136,7 +142,7 @@ class SyncClient {
     );
     if (j case {'token': final String t, 'rev': final int rev, 'epoch': final int epoch}) {
       token = t;
-      return (rev: rev, epoch: epoch);
+      return (rev: rev, epoch: epoch, generation: _generation(j));
     }
     throw const SyncException(SyncProblem.server); // a 200 that is no account
   }
@@ -156,7 +162,10 @@ class SyncClient {
     );
     if (j case {'token': final String t, 'rev': final int rev, 'epoch': final int epoch}) {
       token = t;
-      return (at: (rev: rev, epoch: epoch), keys: j['keys'] is String ? j['keys'] as String : '');
+      return (
+        at: (rev: rev, epoch: epoch, generation: _generation(j)),
+        keys: j['keys'] is String ? j['keys'] as String : '',
+      );
     }
     throw const SyncException(SyncProblem.server); // a 200 that is no session
   }
@@ -202,7 +211,7 @@ class SyncClient {
   Future<({Revision at, List<RemoteItem> items})> items(int since) async {
     final j = await _call('GET', 'v1/items?since=$since');
     return (
-      at: (rev: j['rev'] as int, epoch: j['epoch'] as int),
+      at: (rev: j['rev'] as int, epoch: j['epoch'] as int, generation: _generation(j)),
       items: [
         for (final i in j['items'] as List)
           RemoteItem(i['id'] as String, i['deleted'] == true ? null : i['payload'] as String),
