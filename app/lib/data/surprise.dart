@@ -78,12 +78,12 @@ class Surprise {
     final byMood = picksByMood(series: series);
     if (!byMood && kids) return null;
     bool suits(double? rating, String? genre) => !byMood || ((rating ?? 0) >= 6.5 && _suitsMood(mood, genre));
-    // By words only: an episode does not know its series' year
+    // By words only: an episode kept by an earlier version does not know its series' year
     String words(String key) => key.split('|').first;
     final watched = {
       // Opened for a few seconds, or one that failed to start, is still to be offered
       for (final h in library?.history ?? const <HistoryEntry>[])
-        if (h.watched) words(versionKey(h.ref.seriesTitle ?? h.ref.title, null)),
+        if (h.watched) words(versionKey(h.ref.seriesTitle ?? h.ref.title, h.ref.year)),
     };
     bool fresh(Object x) {
       final key = data.keyOf(x);

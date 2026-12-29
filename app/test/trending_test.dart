@@ -346,6 +346,44 @@ void main() {
     expect(years, ['2024', null]);
   });
 
+  test('two titles in another script, of one year, have a trailer each', () async {
+    final searched = <String>[];
+    final client = MockClient((req) async {
+      final Object results;
+      if (req.url.queryParameters['query'] case final q?) {
+        searched.add(q);
+        results = [
+          {'id': searched.length, 'title': q, 'release_date': '2019-05-30'},
+        ];
+      } else {
+        results = [
+          {'key': 'yt${req.url.pathSegments[2]}', 'type': 'Trailer', 'site': 'YouTube', 'official': true},
+        ];
+      }
+      const headers = {'content-type': 'application/json; charset=utf-8'};
+      return http.Response(jsonEncode({'results': results}), 200, headers: headers);
+    });
+    Future<String?> find(String title) =>
+        Trending.findTrailer(series: false, title: title, year: 2019, key: 'k', client: client);
+    expect(await find('기생충 (2019)'), 'yt1');
+    expect(await find('엑시트 (2019)'), 'yt2');
+    expect(await find('기생충 [4K]'), 'yt1');
+    expect(searched, ['기생충', '엑시트'], reason: 'each asked once');
+  });
+
+  test('a trend with a year in its title is the film of that name, not its sequel', () {
+    final trend = _trend('Fear Street: 1994', year: 2021);
+    final films = CatalogData(
+      live: const [],
+      movies: const [
+        Movie(id: '78', name: 'Fear Street: 1978', year: 2021),
+        Movie(id: '94', name: 'Fear Street: 1994', year: 2021),
+      ],
+      series: const [],
+    );
+    expect((Trending.available(films, [trend]).single.item as Movie).id, '94');
+  });
+
   testWidgets('the most watched: numbered from one, never more than ten, movies apart from series', (t) async {
     final data = CatalogData(
       live: const [],

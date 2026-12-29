@@ -216,6 +216,30 @@ void main() {
     expect(requests, hasLength(4));
   });
 
+  test('in another language than the one asked for, the reasons are asked for again', () async {
+    final (client, requests) = _model(
+      (m) => jsonEncode({
+        'picks': [
+          {'id': _code(m, 'Heat'), 'why': 'because'},
+        ],
+      }),
+    );
+    final now = DateTime(2026, 11, 6, 20);
+    Future<List<Pick>?> refresh(String language, Duration after) =>
+        Recommender.refresh(library, _data, language: language, using: _service, client: client, now: now.add(after));
+    await refresh('English', Duration.zero);
+    expect(await refresh('Spanish', const Duration(minutes: 5)), isNotNull);
+    expect(await refresh('Spanish', const Duration(minutes: 10)), isNull);
+    expect(requests, hasLength(2));
+
+    // Kept by an earlier version, which did not note the language: not asked again for it
+    final prefs = await SharedPreferences.getInstance();
+    final key = prefs.getKeys().firstWhere((k) => k.startsWith('ai.picks.'));
+    final saved = jsonDecode(prefs.getString(key)!) as Map..remove('language');
+    await prefs.setString(key, jsonEncode(saved));
+    expect(await refresh('English', const Duration(minutes: 15)), isNull);
+  });
+
   test('nothing watched yet: nothing to ask', () async {
     final (client, requests) = _model((_) => '{}');
     final empty = await Library.load('p', 'new-profile');

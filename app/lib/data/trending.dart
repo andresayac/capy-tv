@@ -455,7 +455,14 @@ class Trending {
     String key = apiKey,
     http.Client? client,
   }) {
-    final id = tmdbId != null ? '$series/$tmdbId' : '$series/${looseTitle(title)}/${year ?? ''}';
+    // In any script: by the Latin letters alone, every Korean film of a year was one
+    String named(String t) => switch (bareTitle(t, year)) {
+      '' => t,
+      final words => words,
+    };
+    final id = tmdbId != null
+        ? '$series/$tmdbId'
+        : '$series/${named(title)}/${originalTitle == null ? '' : named(originalTitle)}/${year ?? ''}';
     return _trailers[id] ??= () async {
       if (key.isEmpty) return null;
       final http.Client c = client ?? http.Client();
@@ -472,7 +479,7 @@ class Trending {
         var found = tmdbId;
         for (final name in {title, ?originalTitle}) {
           if (found != null) break;
-          final wanted = bareTitle(name);
+          final wanted = bareTitle(name, year);
           if (wanted.isEmpty) continue;
           // TMDB's year is exact; when the provider's is one off, asked again without it, and only
           // a result a year apart at most counts
@@ -491,7 +498,7 @@ class Trending {
                   (r) => [
                     r[series ? 'name' : 'title'],
                     r[series ? 'original_name' : 'original_title'],
-                  ].whereType<String>().any((t) => bareTitle(t) == wanted),
+                  ].whereType<String>().any((t) => bareTitle(t, year) == wanted),
                 )
                 .where((r) {
                   if (withYear || year == null) return true;
@@ -594,9 +601,9 @@ class _Index {
     T? undated;
     for (final title in {
       // As the catalog's: what a provider adds to a name ("- ESP-AC3") does not count
-      bareTitle(t.title),
-      bareTitle(t.originalTitle),
-      for (final o in t.otherTitles) bareTitle(o),
+      bareTitle(t.title, t.year),
+      bareTitle(t.originalTitle, t.year),
+      for (final o in t.otherTitles) bareTitle(o, t.year),
     }) {
       if (title.isEmpty) continue;
       for (final x in switch (byTitle[title]) {

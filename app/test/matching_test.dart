@@ -206,4 +206,47 @@ void main() {
     expect(await addTmdbIds(library, _newProvider(), open: () => answers++ == 0), 1);
     expect(library.favorites(MediaKind.movie).single.tmdb, isNull);
   });
+
+  test('a title written in brackets is its title, not a tag', () {
+    expect(looseTitle('[REC]'), 'rec');
+    expect(versionKey('[REC] (2007)', 2007), 'rec|2007');
+    expect(versionKey('[REC] [4K]', 2007), 'rec|2007');
+    expect(versionKey('[REC] 2 (2009)', null), versionKey('Rec 2', 2009));
+    // Provider tags as before, a number after them or not
+    for (final tag in ['ES', 'LAT', '4K', 'ES/EN', 'Castellano', '2009']) {
+      expect(looseTitle('[$tag] 2 Fast 2 Furious'), '2 fast 2 furious', reason: tag);
+    }
+    expect(looseTitle('[NETFLIX] Dark'), 'dark');
+    expect(looseTitle('기생충 [Latino]'), '', reason: 'the keys saved by Latin letters alone stay as they were');
+    expect(looseTitle('[4K]', anyScript: true), '');
+  });
+
+  test('a year at the end of a title that is not the one it came out in is part of it', () {
+    expect(versionKey('Fear Street: 1994', 2021), 'fear street 1994|2021');
+    expect(versionKey('Fear Street: 1994 (2021)', null), 'fear street 1994|2021');
+    expect(versionKey('No Way Home.2022', null), 'no way home|2022');
+    expect(versionKey('No Way Home.2022', 2021), 'no way home|2021', reason: 'give or take one');
+    expect(bareTitle('Fear Street: 1994', 2021), 'fear street 1994');
+  });
+
+  test('a guide id of only digits is its provider\'s own: another\'s channel is found by name', () async {
+    Future<MediaRef?> find(String title, String epgId, {bool renamed = false}) => LibraryMigration(
+      source: _newProvider(),
+      catalog: CatalogData(
+        live: [
+          const LiveChannel(id: 'cn', name: 'Cartoon Network', epgId: '1~101'),
+          const LiveChannel(id: 'cn2', name: 'Cartoon Network 2', epgId: '101'),
+          LiveChannel(id: 'espn', name: renamed ? 'Sports' : 'ES | ESPN HD', epgId: '7'),
+          const LiveChannel(id: 'bbc', name: 'BBC One', epgId: 'bbc.uk'),
+        ],
+        movies: const [],
+        series: const [],
+      ),
+    ).find(MediaRef(kind: MediaKind.live, id: 'x', title: title, epgId: epgId));
+    expect((await find('ES: ESPN', '101'))?.id, 'espn');
+    expect(await find('ESPN', '101', renamed: true), isNull, reason: 'missing, not another channel');
+    expect((await find('Cartoon Network', '101'))?.id, 'cn', reason: 'in a combined list too');
+    expect((await find('Cartoon Network 2', '101'))?.id, 'cn2');
+    expect((await find('BBC 1', 'BBC.uk'))?.id, 'bbc', reason: 'a word is the same everywhere');
+  });
 }

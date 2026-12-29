@@ -12,10 +12,32 @@ import 'models.dart';
 /// punctuation, a word cut short counts ("bre bad"), and a slip of one letter in a word of five
 /// letters or more.
 class SearchQuery {
-  SearchQuery(String text) : words = searchWords(text), phrase = searchWords(text).join(' ');
+  SearchQuery(String text) : this._(searchWords(text));
+
+  SearchQuery._(this.words) : phrase = words.join(' ');
 
   final List<String> words;
   final String phrase;
+
+  /// Whether it is made only of words that are tags elsewhere ("cast", on the way to "Cast Away"):
+  /// it is looked for among all of a title's words ([titleWords]).
+  late final bool tagsOnly = onlyTags(words);
+
+  /// The year typed after a title: "dune 2021".
+  late final int? _year = words.length > 1 ? releaseYear(words.last) : null;
+  late final _withoutYear = SearchQuery._(words.sublist(0, words.length - 1));
+
+  /// [score] for a movie or series that came out in [released], null when not known (read from the
+  /// name for many, so only asked when it counts). A year typed after its title is that one, though
+  /// its words do not have it: those of another year do not match.
+  int? scoreDated(List<String> title, int? Function() released) {
+    final s = score(title);
+    if (s != null || _year == null) return s;
+    final year = released();
+    if (year != null && year != _year) return null;
+    final undated = _withoutYear.score(title);
+    return undated == null || year == null ? undated : undated + 30;
+  }
 
   /// Too short to look for: fewer than two letters in all.
   bool get isEmpty => phrase.replaceAll(' ', '').length < 2;
@@ -130,7 +152,7 @@ class SearchIndex {
   SearchIndex._(this.data, this._movies, this._series, this._live);
 
   final CatalogData data;
-  final List<List<String>> _movies, _series, _live;
+  final _Words _movies, _series, _live;
 
   static final _built = Expando<Future<SearchIndex>>();
 
@@ -144,12 +166,11 @@ class SearchIndex {
     return SearchIndex._(data, words[0], words[1], words[2]);
   }();
 
-  static List<List<List<String>>> _wordsOf(List<List<String>> names) {
+  static List<_Words> _wordsOf(List<List<String>> names) {
     // One copy of each word and of each title's words: titles repeat, a version per language or
     // quality, and their words much more
     final words = <String, String>{}, titles = <String, List<String>>{};
-    List<String> wordsOf(String name) {
-      final found = searchWords(name);
+    List<String> kept(List<String> found) {
       if (found.isEmpty) return const [];
       return titles[found.join(' ')] ??= List.generate(
         found.length,
@@ -158,25 +179,30 @@ class SearchIndex {
       );
     }
 
-    return [for (final list in names) List.generate(list.length, (i) => wordsOf(list[i]), growable: false)];
+    _Words wordsOf(List<String> names) {
+      final tagged = <int, List<String>>{};
+      final all = List.generate(names.length, (i) {
+        final whole = titleWords(names[i]), words = withoutTags(whole);
+        if (words.length < whole.length) tagged[i] = kept(whole);
+        return kept(words);
+      }, growable: false);
+      return _Words(all, tagged);
+    }
+
+    return [for (final list in names) wordsOf(list)];
   }
 
   /// What matches [q], best first; at equal match, the most recent and best rated. Movies and
   /// series the provider lists more than once, a version per language or quality, come as one:
   /// the same words and year.
   SearchResults search(SearchQuery q) {
-    List<List<T>> ranked<T>(
-      List<T> items,
-      List<List<String>> words,
-      int? Function(T) year,
-      double? Function(T) rating,
-    ) {
+    List<List<T>> ranked<T>(List<T> items, _Words words, int? Function(T) year, double? Function(T) rating) {
       // At equal match, by year and rating: worked out once per hit, not in each comparison
       num tieBreak(T x) => (year(x) ?? 0) * 10 + (rating(x) ?? 0);
       final hits = <(T, int, String, num)>[];
       for (var i = 0; i < items.length; i++) {
-        if (q.score(words[i]) case final s?) {
-          final x = items[i];
+        final x = items[i];
+        if (words.score(i, q, (w) => q.scoreDated(w, () => year(x))) case final s?) {
           hits.add((x, s, data.keyOf(x as Object), tieBreak(x)));
         }
       }
@@ -200,7 +226,7 @@ class SearchIndex {
   List<LiveChannel> _channels(SearchQuery q) {
     final hits = <(LiveChannel, int)>[];
     for (var i = 0; i < data.live.length; i++) {
-      if (q.score(_live[i]) case final s?) hits.add((data.live[i], s));
+      if (_live.score(i, q, q.score) case final s?) hits.add((data.live[i], s));
     }
     hits.sort((a, b) {
       if (a.$2 != b.$2) return b.$2.compareTo(a.$2);
@@ -210,6 +236,26 @@ class SearchIndex {
       return a.$1.name.compareTo(b.$1.name);
     });
     return [for (final (c, _) in hits) c];
+  }
+}
+
+/// The words of each title of a list, as search compares them.
+class _Words {
+  const _Words(this._words, this._tagged);
+
+  final List<List<String>> _words;
+
+  /// All the words of the titles that have a tag among them, by their place in the list.
+  final Map<int, List<String>> _tagged;
+
+  /// The [score] of title [i] for [q]. A search made only of tags looks at a title's tags too, after
+  /// what matches without them: "cast" finds "Cast Away", and before it "Casting".
+  int? score(int i, SearchQuery q, int? Function(List<String> title) score) {
+    final s = score(_words[i]);
+    if (s != null || !q.tagsOnly) return s;
+    final whole = _tagged[i];
+    final t = whole == null ? null : score(whole);
+    return t == null ? null : t - 25;
   }
 }
 
@@ -248,7 +294,7 @@ List<OnAir> searchGuide(
       final ended = !e.end.isAfter(t);
       if (ended && !c.keeps(e.end, t)) continue;
       final hit = titles.putIfAbsent(e.title, () {
-        final w = searchWords(e.title);
+        final w = q.tagsOnly ? titleWords(e.title) : searchWords(e.title);
         return q.score(w) != null && q.wholeWords(w);
       });
       if (!hit) continue;

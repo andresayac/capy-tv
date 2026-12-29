@@ -245,8 +245,9 @@ class Recommender {
     return null;
   }
 
-  /// Fresh picks when the kept ones are old or the taste changed, else null (nothing to change).
-  /// [language] is the one of the reasons, such as "Spanish". Throws [AiException].
+  /// Fresh picks when the kept ones are old, the taste changed or their reasons are in another
+  /// language, else null (nothing to change). [language] is the one of the reasons, such as
+  /// "Spanish". Throws [AiException].
   static Future<List<Pick>?> refresh(
     Library library,
     CatalogData data, {
@@ -265,7 +266,9 @@ class Recommender {
     // From the future (a clock that was ahead): asked again, not kept for good
     final age = at == null || now.isBefore(at) ? null : now.difference(at);
     final sameTaste = saved?['taste'] == taste.hash;
-    if (age != null && age < maxAge && (sameTaste || age < _minAge)) return null;
+    // Picks from before their language was noted are taken to be in this one
+    final sameLanguage = (saved?['language'] ?? language) == language;
+    if (age != null && age < maxAge && sameLanguage && (sameTaste || age < _minAge)) return null;
 
     final candidates = candidatesFor(data, taste);
     if (candidates.isEmpty) return null;
@@ -279,6 +282,7 @@ class Recommender {
       jsonEncode({
         'at': now.toIso8601String(),
         'taste': taste.hash,
+        'language': language,
         'picks': [
           for (final p in picks) {'kind': p.item is Series ? 'series' : 'movie', 'id': _idOf(p.item), 'why': p.why},
         ],
@@ -340,7 +344,7 @@ class Recommender {
       ])
         // Another copy of one watched is no new title: its tags and language do not count. None
         // for adults goes to the model, whatever the profile may watch
-        if (!known.contains(bareTitle(_nameOf(x))) && !_forAdults(x) && seen.add(x)) x,
+        if (!known.contains(bareTitle(_nameOf(x), _yearOf(x))) && !_forAdults(x) && seen.add(x)) x,
     ].take(150).toList();
   }
 
@@ -431,6 +435,12 @@ class Recommender {
     Movie m => m.name,
     Series s => s.name,
     _ => '',
+  };
+
+  static int? _yearOf(Object x) => switch (x) {
+    Movie m => m.year,
+    Series s => s.year,
+    _ => null,
   };
 
   static String _idOf(Object x) => switch (x) {

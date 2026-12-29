@@ -53,8 +53,10 @@ class StreamStats {
   static void _note(String url, Duration took, DateTime? at) {
     final server = _server(url);
     if (server.isEmpty) return; // a recording on disk, or nothing that says where it is from
-    if (!_ms.containsKey(server) && _ms.length >= _most) _ms.remove(_ms.keys.first);
-    final hours = _ms[server] ??= List.filled(24, null);
+    // Put back last, so the first is the one not used for longest: that one goes when there are too many
+    final hours = _ms.remove(server) ?? List<double?>.filled(24, null);
+    if (_ms.length >= _most) _ms.remove(_ms.keys.first);
+    _ms[server] = hours;
     final h = (at ?? DateTime.now()).hour;
     final ms = took.inMilliseconds.toDouble();
     // Recent viewings count more: a provider that got better (or worse) shows it soon

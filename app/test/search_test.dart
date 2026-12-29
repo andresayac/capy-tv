@@ -220,4 +220,50 @@ void main() {
     }
     expect(await RecentSearches.of('ana'), hasLength(RecentSearches.max));
   });
+
+  test('a title in brackets, a word that is a tag elsewhere, and a year typed after the title', () async {
+    final now = DateTime(2026, 11, 6, 20);
+    final films = CatalogData(
+      live: const [
+        LiveChannel(id: 'c1', name: 'Dune TV'),
+        LiveChannel(id: 'c2', name: 'ES | Cast 24h', epgId: 'c2'),
+      ],
+      movies: const [
+        Movie(id: 'rec', name: '[REC] (2007)', year: 2007),
+        Movie(id: 'rec2', name: '[REC] 2', year: 2009),
+        Movie(id: 'away', name: 'Cast Away (2000)', year: 2000),
+        Movie(id: 'web', name: "Charlotte's Web"),
+        Movie(id: 'casting', name: 'El casting', year: 2017),
+        Movie(id: 'tag', name: 'Aeropuerto - ESP-CAST'),
+        Movie(id: '84', name: 'Dune (1984)', year: 1984),
+        Movie(id: '21', name: 'Dune (2021)', year: 2021),
+        Movie(id: 'none', name: 'Dune: Origins'),
+        Movie(id: 'ww', name: 'Wonder Woman 1984', year: 2020),
+        Movie(id: 'ww17', name: 'Wonder Woman', year: 2017),
+      ],
+      series: const [Series(id: 'dual', name: 'Dual Survival')],
+    );
+    final index = await SearchIndex.of(films);
+    List<String> found(String q) => [for (final g in index.search(SearchQuery(q)).movies) g.single.id];
+
+    expect(found('[REC]').first, 'rec');
+    expect(found('rec'), ['rec', 'rec2']);
+    expect(found('rec 2').first, 'rec2');
+
+    expect(found('cast').first, 'away');
+    expect(found('cast'), containsAllInOrder(['casting', 'tag']), reason: 'a tag, after what has it as a word');
+    expect(found('web'), ['web']);
+    expect(found('cast away'), ['away']);
+    expect(index.search(SearchQuery('dual')).series.single.single.id, 'dual');
+    expect(index.search(SearchQuery('cast')).channels.single.id, 'c2');
+    final guide = EpgGuide({
+      'c2': [EpgEntry(title: 'Cast Away', start: now, end: now.add(const Duration(hours: 2)))],
+    });
+    expect(searchGuide(guide, films.live, SearchQuery('cast'), now: now), hasLength(1));
+
+    expect(found('dune 2021'), ['21', 'none'], reason: 'the one of that year, then those with none');
+    expect(found('dune 1984').first, '84');
+    expect(found('wonder woman 1984'), ['ww'], reason: 'there the year is in the title');
+    expect(index.search(SearchQuery('dune 2021')).channels, isEmpty, reason: 'a channel has no year');
+  });
 }

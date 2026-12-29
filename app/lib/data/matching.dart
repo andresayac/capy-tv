@@ -73,6 +73,11 @@ const _folded = {
 final _latinMarks = RegExp('[\u0300-\u036f]');
 
 final _bracketed = RegExp(r'\(\d{4}\)|\[[^\]]*\]');
+final _yearInBrackets = RegExp(r'\(\d{4}\)');
+
+/// A bracket that starts a name with the number of a sequel after it: "[REC] 2".
+final _sequelOfBracketed = RegExp(r'^\s*\[([^\]]*)\](?=\s*[2-9²³](?![\p{L}\p{N}]))', unicode: true);
+final _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
 final _qualityTags = RegExp(r'\b(4k|uhd|fhd|hd|sd|1080p|720p|hevc|h265|x265)\b');
 final _notAlnum = RegExp(r'[^a-z0-9]+');
 final _notLetterOrDigit = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
@@ -80,22 +85,49 @@ final _notLetterOrDigit = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
 /// A title as compared across providers: folded, without punctuation, the year in brackets or
 /// quality tags ("Arthur (2024) [4K]" and "ARTHUR" are the same). Latin letters only, unless
 /// [anyScript]: the keys saved in libraries were made that way and must stay the same.
-String looseTitle(String s, {bool anyScript = false}) =>
-    fold(s)
-        .replaceAll(_bracketed, ' ')
-        .replaceAll(_qualityTags, ' ')
-        .replaceAll(anyScript ? _notLetterOrDigit : _notAlnum, ' ')
-        .trim();
+/// What is in square brackets is a provider's tag, unless it is the title itself: "[REC]", "[REC] 2".
+String looseTitle(String s, {bool anyScript = false}) {
+  final name = fold(s).replaceFirstMapped(_sequelOfBracketed, (m) => _isTag(m[1]!) ? m[0]! : ' ${m[1]} ');
+  var title = name.replaceAll(_bracketed, ' ').replaceAll(_qualityTags, ' ');
+  if (!_letterOrDigit.hasMatch(title)) title = name.replaceAll(_yearInBrackets, ' ').replaceAll(_qualityTags, ' ');
+  return title.replaceAll(anyScript ? _notLetterOrDigit : _notAlnum, ' ').trim();
+}
+
+/// Whether what a bracket holds is a provider's tag: a quality, a language, a year, or a code of
+/// two letters.
+bool _isTag(String bracket) => bracket
+    .replaceAll(_qualityTags, ' ')
+    .split(_notLetterOrDigit)
+    .every((w) => w.length <= 2 || int.tryParse(w) != null || _tags.contains(w) || _languages.contains(w));
+
+const _languages = {
+  'eng', 'spa', 'ita', 'fra', 'fre', 'deu', 'ger', 'por', 'latino', 'castellano', 'espanol', 'ingles', 'english', //
+  'spanish',
+};
 
 /// The words of a title as search compares them: folded, without punctuation, the year in
 /// brackets, quality, audio and language tags ("Spider-Man: No Way Home (2021) [4K]" → spider,
 /// man, no, way, home; "Aeropuerto - ALTADEFINICION 1080p - ESP-AC3" → aeropuerto).
 /// Any script: providers carry titles in Arabic, Korean, Japanese...
 /// A title made only of words that are tags elsewhere ("Dual") keeps them: it is its title.
-List<String> searchWords(String s) {
-  final all = looseTitle(s, anyScript: true).split(' ').where((w) => w.isNotEmpty).toList();
+List<String> searchWords(String s) => withoutTags(titleWords(s));
+
+/// [searchWords], with the words that are tags elsewhere: "Cast Away" → cast, away.
+List<String> titleWords(String s) => looseTitle(s, anyScript: true).split(' ').where((w) => w.isNotEmpty).toList();
+
+/// [all] the words of a title but those that are tags; all of them when there are no others.
+List<String> withoutTags(List<String> all) {
   final words = all.where((w) => !_tags.contains(w)).toList();
   return words.isEmpty ? all : words;
+}
+
+/// Whether [words] are all tags, as a search for "cast" or "dual".
+bool onlyTags(List<String> words) => words.isNotEmpty && words.every(_tags.contains);
+
+/// The year a title came out, where [word] can be one: "2049" cannot.
+int? releaseYear(String word) {
+  final year = int.tryParse(word);
+  return year != null && year >= 1900 && year <= DateTime.now().year + 1 ? year : null;
 }
 
 /// What providers add to names besides the title.
@@ -112,20 +144,26 @@ String versionKey(String name, int? year) {
   // search keeps it, so "dark latino" still finds it
   final words = searchWords(fold(name).replaceFirst(_languageSuffix, ''));
   // A year written after the title without brackets ("No Way Home.2022") is the year, not a word;
-  // a number that cannot be a release year ("Blade Runner 2049") is part of the title
-  final last = words.length > 1 ? int.tryParse(words.last) : null;
-  if (last != null && last >= 1900 && last <= DateTime.now().year + 1) {
+  // a number that cannot be a release year ("Blade Runner 2049"), or is not the one it came out
+  // ("Fear Street: 1994", of 2021), is part of the title
+  final last = words.length > 1 ? releaseYear(words.last) : null;
+  year ??= yearInTitle(name);
+  if (last != null && _sameYear(year, last)) {
     words.removeLast();
     year ??= last;
   }
-  return '${words.join(' ')}|${year ?? yearInTitle(name) ?? ''}';
+  return '${words.join(' ')}|${year ?? ''}';
 }
+
+/// Give or take one: providers date some titles by their premiere, others by their release.
+bool _sameYear(int? a, int? b) => a == null || b == null || (a - b).abs() <= 1;
 
 /// A title's words alone, as [versionKey] has them: without its year, tags or the language written
 /// out, in any script. "Aeropuerto - ALTADEFINICION 1080p - ESP-AC3" is "aeropuerto". For comparing
-/// titles here and now; saved keys keep [looseTitle].
-String bareTitle(String name) {
-  final key = versionKey(name, null);
+/// titles here and now; saved keys keep [looseTitle]. With its [year], where it is known, a number
+/// at the end that is another ("Fear Street: 1994") stays.
+String bareTitle(String name, [int? year]) {
+  final key = versionKey(name, year);
   return key.substring(0, key.lastIndexOf('|'));
 }
 
@@ -233,14 +271,19 @@ class LibraryMigration {
   // In any script, or every Korean or Cyrillic title would share one key, the empty one
   late final _movies = _group(catalog.movies, (m) => _key(m.name));
   late final _series = _group(catalog.series, (s) => _key(s.name));
-  late final _liveByEpg = {
-    for (final c in catalog.live.reversed)
-      if ((c.epgId ?? '').isNotEmpty) ...{
-        // A combined list's "1~101" is found by the "101" of a list on its own too (partEpgId)
-        c.epgId!.toLowerCase().replaceFirst(RegExp(r'^\d+~'), ''): c,
-        c.epgId!.toLowerCase(): c,
-      },
-  };
+  late final _liveByEpg = () {
+    final map = <String, List<LiveChannel>>{};
+    for (final c in catalog.live) {
+      final id = (c.epgId ?? '').toLowerCase();
+      if (id.isEmpty) continue;
+      // A combined list's "1~101" is found by the "101" of a list on its own too (partEpgId)
+      for (final k in {id, id.replaceFirst(_part, '')}) {
+        (map[k] ??= []).add(c);
+      }
+    }
+    return map;
+  }();
+  static final _part = RegExp(r'^\d+~'), _digits = RegExp(r'^\d+$');
   late final _liveByName = {
     for (final c in catalog.live.reversed)
       if (looseChannel(c.name, anyScript: true) case final k when k.isNotEmpty) k: c,
@@ -259,8 +302,6 @@ class LibraryMigration {
     }
     return map;
   }
-
-  static bool _sameYear(int? a, int? b) => a == null || b == null || (a - b).abs() <= 1;
 
   /// The same item in the new catalog, or null.
   Future<MediaRef?> find(MediaRef r) => switch (r.kind) {
@@ -313,9 +354,13 @@ class LibraryMigration {
   }
 
   MediaRef? _channel(MediaRef r) {
+    final id = (r.epgId ?? '').toLowerCase(), name = looseChannel(r.title, anyScript: true);
+    // A guide id that is only a number is its provider's own (partEpgId): another's 101 is another
+    // channel, unless it has the same name
+    final own = _digits.hasMatch(id.replaceFirst(_part, ''));
     final c =
-        ((r.epgId ?? '').isEmpty ? null : _liveByEpg[r.epgId!.toLowerCase()]) ??
-        _liveByName[looseChannel(r.title, anyScript: true)];
+        _liveByEpg[id]?.where((c) => !own || looseChannel(c.name, anyScript: true) == name).firstOrNull ??
+        _liveByName[name];
     return c == null ? null : MediaRef.channel(c);
   }
 

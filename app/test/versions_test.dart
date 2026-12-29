@@ -104,4 +104,32 @@ void main() {
       expect(StreamStats.expected(url('a.test'), at: morning), const Duration(seconds: 3));
     });
   });
+
+  test('films told apart by a year in their title are not versions of one', () {
+    final films = CatalogData(
+      live: const [],
+      movies: const [
+        Movie(id: '94', name: 'Fear Street: 1994', year: 2021),
+        Movie(id: '78', name: 'Fear Street: 1978', year: 2021),
+        Movie(id: '94hd', name: 'Fear Street 1994 [4K]', year: 2021),
+      ],
+      series: const [],
+    );
+    expect([for (final m in films.versionsOf(films.movies[0])) m.id], ['94', '94hd']);
+    expect([for (final m in oneOfEachTitle(films.movies, films)) m.id], ['94', '78']);
+  });
+
+  test('with more servers than are kept, the one not used for longest is forgotten', () {
+    StreamStats.reset();
+    addTearDown(StreamStats.reset);
+    final at = DateTime(2026, 11, 6, 9);
+    const quick = Duration(milliseconds: 500), second = Duration(seconds: 1);
+    for (var i = 0; i < 50; i++) {
+      StreamStats.started('http://main.test/x', quick, at: at);
+      StreamStats.started('http://h$i.test/x', second, at: at);
+    }
+    expect(StreamStats.expected('http://main.test/x', at: at), quick);
+    expect(StreamStats.expected('http://h49.test/x', at: at), second);
+    expect(StreamStats.expected('http://h0.test/x', at: at), greaterThan(second), reason: 'not known any more');
+  });
 }
