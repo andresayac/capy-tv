@@ -22,6 +22,35 @@ export function asInt(v: unknown): number | undefined {
   return isNaN(n) ? undefined : n;
 }
 
+const utf8 = new TextEncoder();
+const hex4 = (n: number) => (n + 0x10000).toString(16).slice(1);
+
+/**
+ * A short hash of [s] that is the same on every device, as the Flutter app makes it: 64-bit
+ * FNV-1a over UTF-8, in hex. Ids made from it match between the two apps. In four pieces of 16
+ * bits: with BigInt a list's tens of thousands of addresses took a TV seconds.
+ */
+export function stableHash(s: string): string {
+  let a = 0xcbf2;
+  let b = 0x9ce4;
+  let c = 0x8422;
+  let d = 0x2325; // the lowest
+  const bytes = utf8.encode(s);
+  for (let i = 0; i < bytes.length; i++) {
+    d ^= bytes[i];
+    // By the prime, 2^40 + 0x1b3: each piece by 0x1b3, and the lowest two moved 40 bits up
+    const d1 = d * 0x1b3;
+    const c1 = c * 0x1b3 + (d1 >>> 16);
+    const b1 = b * 0x1b3 + (d << 8) + (c1 >>> 16);
+    const a1 = a * 0x1b3 + (c << 8) + (b1 >>> 16);
+    d = d1 & 0xffff;
+    c = c1 & 0xffff;
+    b = b1 & 0xffff;
+    a = a1 & 0xffff;
+  }
+  return hex4(a) + hex4(b) + hex4(c) + hex4(d);
+}
+
 /** A rating as panels write it: 8, "8.2", "7,5" (a decimal comma), "8.2/10"; none for what is not a finite number. */
 export function asDouble(v: unknown): number | undefined {
   if (v === null || v === undefined || typeof v === 'object') return undefined;

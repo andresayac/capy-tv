@@ -268,7 +268,12 @@ class Scanner {
       size = 0;
     };
     for (const k of Object.keys(this.programmes)) {
-      const list = this.programmes[k].sort((a, b) => a[0] - b[0]);
+      // By start and, at the same one, as they came: before Chromium 70 (the 2020 TVs) a sort does
+      // not keep that order by itself
+      const list = this.programmes[k]
+        .map((p, i): [Programme, number] => [p, i])
+        .sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1])
+        .map((x) => x[0]);
       // One with no stop ends where the next one starts; the last keeps its hour
       for (let i = 0; i < list.length - 1; i++) {
         if (this.openEnded.has(list[i]) && list[i + 1][0] > list[i][0]) list[i][1] = list[i + 1][0];

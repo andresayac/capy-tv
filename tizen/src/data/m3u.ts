@@ -2,76 +2,36 @@
 import { cacheAge, readCache, writeCache } from './cache';
 import { EpgGuide, GuideChannel, loadXmltv, parseTvgShift } from './epg';
 import { downloadList, holdRefresh, ListImport, listImports, refreshInBackground, releaseRefresh } from './lists';
-import { isPlaylist, m3uGuideUrls, M3uEntry, M3uEntryCounter, parseM3u } from './m3u_parse';
+import { identified, groupOf, isPlaylist, m3uGuideUrls, M3uEntry, M3uEntryCounter, parseM3u, perGroup } from './m3u_parse';
 import { isKidsCategory } from './kids';
-import { Episode, isAdultTitle, Movie, Series, SeriesDetail, ungrouped } from './models';
+import { Episode, Movie, Series, SeriesDetail } from './models';
 import { BIG, offThread } from './parsing';
-import { Category, ContentSource, EpgEntry, isAdultCategory, LiveChannel, SourceException, stableHash } from './source';
+import { Category, ContentSource, EpgEntry, LiveChannel, SourceException, stableHash } from './source';
 
-export { m3uGuideUrl, m3uGuideUrls, parseM3u } from './m3u_parse';
+export { m3uGuideUrl, m3uGuideUrls, m3uId, parseM3u } from './m3u_parse';
 export type { M3uEntry } from './m3u_parse';
 
-const group = (e: M3uEntry) => (e.attrs['group-title'] || '').trim() || ungrouped;
-
-/** An M3U says nothing about age: its group, its names and an adult="1" are all there is. */
-const isAdultEntry = (e: M3uEntry) =>
-  isAdultCategory(group(e)) || isAdultTitle(e.name) || isAdultTitle(e.attrs['tvg-name'] || '') || e.attrs.adult === '1';
+const kidsGroup = perGroup(isKidsCategory);
 
 /** The groups of [list] in their first order, as categories. */
 function groups(list: M3uEntry[]): Category[] {
-  const seen: Record<string, true> = {};
+  const seen = new Set<string>();
   const out: Category[] = [];
   for (const e of list) {
-    const g = group(e);
-    if (!seen[g]) {
-      seen[g] = true;
+    const g = groupOf(e);
+    if (!seen.has(g)) {
+      seen.add(g);
       out.push({ id: g, name: g });
     }
   }
   return out;
 }
-/** The path of [url], without parsing it whole: lists have tens of thousands of entries. */
-function pathOf(url: string): string {
-  const scheme = url.indexOf('://');
-  const start = scheme < 0 ? 0 : url.indexOf('/', scheme + 3);
-  if (start < 0) return '';
-  let end = url.length;
-  for (const c of ['?', '#', '|']) {
-    const i = url.indexOf(c, start);
-    if (i >= 0 && i < end) end = i;
-  }
-  return url.slice(start, end);
-}
-
-/**
- * On demand, by its address: panels put the type in the path, and elsewhere a video file is one.
- * A list has no episode lists, so a series' entries go with the movies rather than nowhere.
- */
-const isMovie = (e: M3uEntry) => {
-  const path = pathOf(e.url).toLowerCase();
-  return path.indexOf('/movie/') >= 0 || path.indexOf('/series/') >= 0 || /\.(mp4|mkv|avi|mov)$/.test(path);
-};
 
 /**
  * The guide id [e] goes by: its tvg-id; with none, its name, by which the guide's own names for its
  * channels are matched (see EpgGuide.matched).
  */
 const guideIdOf = (e: M3uEntry) => e.attrs['tvg-id'] || e.attrs['tvg-name'] || e.name;
-
-/** Xtream panels' stream URLs: /[live|movie|series/]user/password/id[.ext]. */
-const xtreamPath = /^\/(?:(?:live|movie|series)\/)?[^/]+\/[^/]+\/(\d+)(?:\.\w+)?$/;
-
-/** An id that stays when the provider reorders the list: the panel's stream id, else the URL hashed. */
-export function m3uId(url: string): string {
-  let path = '';
-  try {
-    path = new URL(url).pathname;
-  } catch {
-    // Not a URL: hashed whole
-  }
-  const m = xtreamPath.exec(path);
-  return m ? m[1] : stableHash(url);
-}
 
 /** Playlists younger than this are read from the cache instead of downloaded again. */
 const FRESH = 6 * 60 * 60 * 1000;
@@ -173,14 +133,14 @@ export class M3uSource implements ContentSource {
     let entries: M3uEntry[] | undefined;
     let guide: string[] = [];
     if (text.length > BIG) {
-      const reply = await offThread<{ entries?: M3uEntry[]; guideUrls?: string[] }>({ op: 'm3u', text }, (n, share) => item.reading(n, share)).catch(() => null);
+      const reply = await offThread<{ entries?: M3uEntry[]; guideUrls?: string[] }>({ op: 'm3u', text, list: url }, (n, share) => item.reading(n, share)).catch(() => null);
       if (reply && reply.entries) {
         entries = reply.entries;
         guide = reply.guideUrls || [];
       }
     }
     if (!entries) {
-      entries = parseM3u(text);
+      entries = parseM3u(text, url);
       guide = m3uGuideUrls(text);
     }
     if (entries.length) return new M3uSource(entries, guide);
@@ -188,11 +148,11 @@ export class M3uSource implements ContentSource {
     // lines are its qualities or pieces
     if (!/^#EXT-X-(TARGETDURATION|STREAM-INF)/m.test(text.slice(0, 65536))) return null;
     const host = /^[a-z][a-z0-9+.-]*:\/\/([^/:?#]+)/i.exec(url);
-    return new M3uSource([{ name: host ? host[1] : url, url, attrs: {} }], []);
+    return new M3uSource([identified({ name: host ? host[1] : url, url, attrs: {} })], []);
   }
 
   private shown(e: M3uEntry): boolean {
-    return (!this.kidsOnly || isKidsCategory(group(e))) && (!this.hideAdult || !isAdultEntry(e));
+    return (!this.kidsOnly || kidsGroup(groupOf(e))) && (!this.hideAdult || !e.adult);
   }
 
   /**
@@ -212,36 +172,36 @@ export class M3uSource implements ContentSource {
   private get shownLists() {
     const hidden = `${this.hideAdult}|${this.kidsOnly}`;
     if (this.lists && this.lists.hidden === hidden) return this.lists;
-    const live = this.entries.filter((e) => !isMovie(e) && this.shown(e));
-    const movies = this.entries.filter((e) => isMovie(e) && this.shown(e));
+    const live = this.entries.filter((e) => !e.movie && this.shown(e));
+    const movies = this.entries.filter((e) => e.movie && this.shown(e));
     const channels: LiveChannel[] = [];
-    const channelsIn: Record<string, LiveChannel[]> = {};
+    const channelsIn: Record<string, LiveChannel[]> = Object.create(null); // no "constructor" in it, as {} has
     // A channel's number is the list's (tvg-chno), else its place among all the list's channels,
     // whatever the profile hides
     const place = new Map<M3uEntry, number>();
     let n = 0;
-    for (const e of this.entries) if (!isMovie(e)) place.set(e, ++n);
+    for (const e of this.entries) if (!e.movie) place.set(e, ++n);
     live.forEach((e) => {
       const chno = parseInt((e.attrs['tvg-chno'] || '').trim(), 10);
       const c: LiveChannel = {
-        id: m3uId(e.url),
+        id: e.id,
         name: e.name,
         number: chno > 0 ? chno : place.get(e) || 0,
         icon: e.attrs['tvg-logo'],
         epgId: guideIdOf(e),
-        categoryId: group(e),
-        archiveDays: parseInt(e.attrs['catchup-days'] || e.attrs['tvg-rec'] || '0', 10) || 0,
+        categoryId: groupOf(e),
+        archiveDays: 0, // whatever catchup-days says: catchupUrl has no address for what aired
         url: e.url,
       };
       channels.push(c);
       (channelsIn[c.categoryId!] || (channelsIn[c.categoryId!] = [])).push(c);
     });
     const allMovies: Movie[] = [];
-    const moviesIn: Record<string, Movie[]> = {};
+    const moviesIn: Record<string, Movie[]> = Object.create(null);
     for (const e of movies) {
-      const m: Movie = { id: m3uId(e.url), name: e.name, poster: e.attrs['tvg-logo'], categoryId: group(e), url: e.url, extension: 'mp4' };
+      const m: Movie = { id: e.id, name: e.name, poster: e.attrs['tvg-logo'], categoryId: groupOf(e), url: e.url, extension: 'mp4' };
       allMovies.push(m);
-      (moviesIn[group(e)] || (moviesIn[group(e)] = [])).push(m);
+      (moviesIn[groupOf(e)] || (moviesIn[groupOf(e)] = [])).push(m);
     }
     return (this.lists = { hidden, live, movies, channels, channelsIn, moviesIn, allMovies });
   }
@@ -291,20 +251,19 @@ export class M3uSource implements ContentSource {
    */
   private current(id: string, saved?: string): string {
     if (!this.byId) {
-      this.urls = {};
-      this.byId = {};
+      this.urls = new Set();
+      this.byId = new Map();
       for (const e of this.entries) {
-        this.urls[e.url] = true;
-        const key = m3uId(e.url);
-        if (!(key in this.byId)) this.byId[key] = e.url;
+        this.urls.add(e.url);
+        if (!this.byId.has(e.id)) this.byId.set(e.id, e.url);
       }
     }
-    if (saved && this.urls![saved]) return saved;
-    return this.byId[id] || saved || '';
+    if (saved && this.urls!.has(saved)) return saved;
+    return this.byId.get(id) || saved || '';
   }
 
-  private urls: Record<string, true> | null = null;
-  private byId: Record<string, string> | null = null;
+  private urls: Set<string> | null = null;
+  private byId: Map<string, string> | null = null;
 
   episodeUrl(_e: Episode): string {
     throw new Error('M3U playlists have no series');
@@ -345,7 +304,7 @@ export class M3uSource implements ContentSource {
   private guideChannels(): GuideChannel[] {
     const out: GuideChannel[] = [];
     for (const e of this.entries) {
-      if (isMovie(e)) continue;
+      if (e.movie) continue;
       const names = [e.name];
       const tvgName = e.attrs['tvg-name'];
       if (tvgName && tvgName !== e.name) names.push(tvgName);

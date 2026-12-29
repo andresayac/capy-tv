@@ -27,13 +27,21 @@ export function isAdultTitle(name: string): boolean {
   return /(^|[^A-Za-z])XXX(?![A-Za-z])/.test(name) || /(^|[^a-z])(porn\w*|hentai|brazzers|playboy)(?![a-z])/i.test(name);
 }
 
+const adultName = /(^|[^a-z])(xxx|adult(?:[oa]|e)?s?|porn\w*|er[oó]ti[ck][oa]?s?|hentai|sexo?|sexy|playboy|brazzers|erwachsene|x-?rated|mayores de 18(?!\d)|r-?18(?!\d))(?![a-z])|\+ ?18(?!\d)|(^|\D)18 ?\+|🔞/i;
+
+/** Whether a category's name says it is for adults ("XXX", "Adultos", "+18", ...). */
+export function isAdultCategory(name: string): boolean {
+  return adultName.test(name);
+}
+
 /** The TMDB id: the one id a title keeps with every provider. */
 function tmdbOf(j: Record<string, unknown>): string | undefined {
   const t = asStr(j.tmdb_id) || asStr(j.tmdb);
   return !t || t === '0' ? undefined : t;
 }
 
-function firstOf(v: unknown): string | undefined {
+/** A text, or the first of a list of them. */
+export function firstOf(v: unknown): string | undefined {
   return Array.isArray(v) ? (v.length ? asStr(v[0]) : undefined) : asStr(v);
 }
 
@@ -93,7 +101,7 @@ export function movieFromJson(j: Record<string, unknown>): Movie {
     bitrateKbps: asInt(j.bitrate),
     sizeBytes: asInt(j.source_size),
     extension: asStr(j.container_extension) || 'mp4',
-    categoryId: asStr(j.category_id),
+    categoryId: firstOf(j.category_id), // some panels send a list
     added: fromUnix(j.added),
     tmdbId: tmdbOf(j),
   };
@@ -158,7 +166,7 @@ export function seriesFromJson(j: Record<string, unknown>): Series {
     trailer: asStr(j.youtube_trailer),
     episodeRuntimeMins: minutes > 0 ? minutes : undefined,
     updated: fromUnix(j.last_modified),
-    categoryId: asStr(j.category_id),
+    categoryId: firstOf(j.category_id), // some panels send a list
     tmdbId: tmdbOf(j),
   };
 }

@@ -252,12 +252,25 @@ export async function downloadList(url: string, wait: number, opts: DownloadOpti
       const reader = res.body.getReader();
       // UTF-8, or Windows-1252 for a list whose start is no UTF-8 ("Espa\xf1a" would read "Espa�a")
       let decoder: TextDecoder | null = null;
+      let head: Uint8Array[] = []; // its first pieces, held until there is enough of them to tell
+      let headSize = 0;
       let text = '';
       let received = 0;
+      const start = (): TextDecoder => {
+        const d = new TextDecoder(isUtf8(head) ? 'utf-8' : 'windows-1252');
+        for (const data of head) text += d.decode(data, { stream: true });
+        head = [];
+        return (decoder = d);
+      };
       const take = (data: Uint8Array) => {
-        if (!decoder) decoder = new TextDecoder(isUtf8(data) ? 'utf-8' : 'windows-1252');
-        text += decoder.decode(data, { stream: true });
         if (onPiece) onPiece(data);
+        if (decoder) {
+          text += decoder.decode(data, { stream: true });
+          return;
+        }
+        head.push(data);
+        headSize += data.length;
+        if (headSize >= HEAD) start();
       };
       // A .gz sent with no Content-Encoding comes packed: unpacked here, as the guide is (workers/xmltv.ts)
       let gunzip: Gunzip | null = null;
@@ -274,8 +287,8 @@ export async function downloadList(url: string, wait: number, opts: DownloadOpti
       // The line dropped before the end: a playlist cut short reads as a whole one
       if (total !== null && received < total) throw new SourceException('unreachable', 'cut short');
       if (gunzip) gunzip.push(new Uint8Array(0), true); // a packed one cut short throws here
-      const done = decoder as TextDecoder | null; // set in take(), which the compiler does not follow
-      return done ? text + done.decode() : text;
+      const done = (decoder as TextDecoder | null) || start(); // set in take(), which the compiler does not follow
+      return text + done.decode();
     } catch (e) {
       throw e instanceof SourceException ? e : failure(e);
     }
@@ -287,10 +300,21 @@ export async function downloadList(url: string, wait: number, opts: DownloadOpti
   }
 }
 
-/** Whether [head], the start of a text, is UTF-8: its last bytes may cut a letter short. */
-function isUtf8(head: Uint8Array): boolean {
+/** How much of a text's start says what it is written in. */
+const HEAD = 64 << 10;
+
+/**
+ * Whether [head], the pieces a text starts with, is UTF-8. Also with a letter cut short at its end,
+ * whose rest is still to come: decoded as a stream, only bytes that can be no letter are refused.
+ */
+function isUtf8(head: Uint8Array[]): boolean {
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(head.subarray(0, Math.max(0, Math.min(head.length, 64 << 10) - 3)));
+    const strict = new TextDecoder('utf-8', { fatal: true });
+    let left = HEAD;
+    for (const data of head) {
+      strict.decode(data.subarray(0, left), { stream: true });
+      left = Math.max(0, left - data.length);
+    }
     return true;
   } catch {
     return false;

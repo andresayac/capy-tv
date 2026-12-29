@@ -1,20 +1,92 @@
 // Reading an M3U playlist (app/lib/data/m3u.dart parseM3u, m3uGuideUrl). Nothing else in here, so
 // the parsing worker (src/workers/catalog.ts) can run it on a playlist of tens of MB.
+import { isAdultCategory, isAdultTitle, ungrouped } from './models';
+import { stableHash } from './values';
 
 export interface M3uEntry {
   name: string;
   url: string;
   attrs: Record<string, string>; // tvg-id, tvg-name, tvg-logo, group-title, catchup…
   userAgent?: string; // #EXTVLCOPT:http-user-agent=…
+  /** What it is, worked out as it is read, off the page's thread when the list is big (see identified). */
+  id: string;
+  movie: boolean;
+  adult: boolean;
+}
+
+/** The path of [url], without parsing it whole: lists have tens of thousands of entries. */
+function pathOf(url: string): string {
+  const scheme = url.indexOf('://');
+  const start = scheme < 0 ? 0 : url.indexOf('/', scheme + 3);
+  if (start < 0) return '';
+  let end = url.length;
+  for (const c of ['?', '#', '|']) {
+    const i = url.indexOf(c, start);
+    if (i >= 0 && i < end) end = i;
+  }
+  return url.slice(start, end);
+}
+
+/**
+ * On demand, by its address: panels put the type in the path, and elsewhere a video file is one.
+ * A list has no episode lists, so a series' entries go with the movies rather than nowhere.
+ */
+function isMovie(url: string): boolean {
+  const path = pathOf(url).toLowerCase();
+  return path.indexOf('/movie/') >= 0 || path.indexOf('/series/') >= 0 || /\.(mp4|mkv|avi|mov)$/.test(path);
+}
+
+/** Xtream panels' stream URLs: /[live|movie|series/]user/password/id[.ext]. */
+const xtreamPath = /^\/(?:(?:live|movie|series)\/)?[^/]+\/[^/]+\/(\d+)(?:\.\w+)?$/;
+
+/** An id that stays when the provider reorders the list: the panel's stream id, else the URL hashed. */
+export function m3uId(url: string): string {
+  let path = '';
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    // Not a URL: hashed whole
+  }
+  const m = xtreamPath.exec(path);
+  return m ? m[1] : stableHash(url);
+}
+
+/** An entry's group: its category's name, and id. */
+export const groupOf = (e: { attrs: Record<string, string> }) => (e.attrs['group-title'] || '').trim() || ungrouped;
+
+/** [says] of a group's name, asked once per group: a list has few, each of many entries. */
+export function perGroup(says: (group: string) => boolean): (group: string) => boolean {
+  const known = new Map<string, boolean>();
+  return (g) => {
+    let v = known.get(g);
+    if (v === undefined) known.set(g, (v = says(g)));
+    return v;
+  };
+}
+
+/**
+ * [e] with what it is. By [address], its address as the list writes it: one relative to the list
+ * keeps the id it had before those were made whole.
+ */
+export function identified(e: Omit<M3uEntry, 'id' | 'movie' | 'adult'>, address = e.url, adultGroup = isAdultCategory): M3uEntry {
+  return {
+    ...e,
+    id: m3uId(address),
+    movie: isMovie(address),
+    // An M3U says nothing about age: its group, its names and an adult="1" are all there is
+    adult: adultGroup(groupOf(e)) || isAdultTitle(e.name) || isAdultTitle(e.attrs['tvg-name'] || '') || e.attrs.adult === '1',
+  };
 }
 
 /**
  * Parses an extended M3U/M3U8 playlist. Tolerates blank lines, a BOM and \r\n line endings. Read a
- * line at a time, so a big one is not in memory as lines too. [each] hears how many entries there
- * are, and how far it has read, every so many of them.
+ * line at a time, so a big one is not in memory as lines too. [list] is where it came from: an
+ * entry's address with no scheme ("live/1.ts") is relative to it. [each] hears how many entries
+ * there are, and how far it has read, every so many of them.
  */
-export function parseM3u(text: string, each?: (entries: number, share: number) => void): M3uEntry[] {
+export function parseM3u(text: string, list?: string, each?: (entries: number, share: number) => void): M3uEntry[] {
   const out: M3uEntry[] = [];
+  const adultGroup = perGroup(isAdultCategory);
   let name: string | undefined;
   let group: string | undefined; // #EXTGRP, before #EXTINF or after it, kept apart until the address
   let ua: string | undefined;
@@ -76,12 +148,13 @@ export function parseM3u(text: string, each?: (entries: number, share: number) =
         url = line.slice(0, bar);
         for (const pair of line.slice(bar + 1).split('&')) {
           const eq = pair.indexOf('=');
-          if (eq > 0 && pair.slice(0, eq).trim().toLowerCase() === 'user-agent') ua = decodeURIComponent(pair.slice(eq + 1).trim());
+          if (eq > 0 && pair.slice(0, eq).trim().toLowerCase() === 'user-agent') ua = unescaped(pair.slice(eq + 1).trim());
         }
       }
       if (group && !attrs['group-title']) attrs['group-title'] = group;
       if (headerShift && !attrs['tvg-shift']) attrs['tvg-shift'] = headerShift;
-      if (isStreamAddress(url)) out.push({ name: name || attrs['tvg-name'] || url, url, attrs, userAgent: ua });
+      const whole = addressOf(url, list);
+      if (whole) out.push(identified({ name: name || attrs['tvg-name'] || url, url: whole, attrs, userAgent: ua }, url, adultGroup));
       name = undefined;
       group = undefined;
       ua = undefined;
@@ -101,17 +174,39 @@ function unquoted(v: string): string {
   return v.length >= 2 && (v[0] === '"' || v[0] === "'") && v[v.length - 1] === v[0] ? v.slice(1, -1) : v;
 }
 
+/** [v] without its %-escapes; as it is when they are none ("Player 100%"), rather than losing the whole list. */
+function unescaped(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
+
 /** A line that can only be an entry, with no #EXTINF before it: scheme://something. */
 const streamAddress = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
 
 /**
- * Whether [url] is a stream's: one of the ways streams come, or one with no scheme (relative to the
- * list, as before). A list's line with file:// or the like would have the player open what is on
+ * [url] as the player gets it: a stream's address, or one relative to the [list] made whole; null
+ * for anything else. A list's line with file:// or the like would have the player open what is on
  * the TV, not a channel.
  */
+function addressOf(url: string, list?: string): string | null {
+  if (hasScheme.test(url)) return isStreamAddress(url) ? url : null;
+  try {
+    const whole = new URL(url, list).href;
+    return isStreamAddress(whole) ? whole : null;
+  } catch {
+    return null; // the list's own address is not known, or this is none
+  }
+}
+
+const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+/** Whether [url] is of one of the ways streams come. */
 export function isStreamAddress(url: string): boolean {
   const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url);
-  return !m || ['http', 'https', 'rtmp', 'rtmps', 'rtsp', 'udp', 'rtp', 'mms'].indexOf(m[1].toLowerCase()) >= 0;
+  return !!m && ['http', 'https', 'rtmp', 'rtmps', 'rtsp', 'udp', 'rtp', 'mms'].indexOf(m[1].toLowerCase()) >= 0;
 }
 
 /**

@@ -3,7 +3,7 @@
 // _versionKeys): an Xtream list of tens of MB read item by item and indexed, an M3U playlist read,
 // the version keys of a big catalog worked out. The page waits for the answer without freezing.
 //
-// Messages in: {id, op: 'listing', kind, text} | {id, op: 'm3u', text} | {id, op: 'keys', names} |
+// Messages in: {id, op: 'listing', kind, text} | {id, op: 'm3u', text, list} | {id, op: 'keys', names} |
 // {id, op: 'series', base, text} (a series' record, out as {id, detail}).
 // Out: {id, listing} | {id, entries, guideUrls} | {id, keys}, or {id, error} ('badResponse' when the
 // text is not JSON). On the way, {id, progress: [items, share]} says how far a list has been read.
@@ -17,7 +17,7 @@ import { versionKey } from '../data/titles';
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 
 self.onmessage = (e: MessageEvent) => {
-  const m = e.data as { id: number; op: string; kind?: ListKind; text?: string; names?: [string, number | undefined][][]; untitled?: string; base?: Series };
+  const m = e.data as { id: number; op: string; kind?: ListKind; text?: string; list?: string; names?: [string, number | undefined][][]; untitled?: string; base?: Series };
   if (m.untitled) setUntitledName(m.untitled); // in the app's language
   try {
     switch (m.op) {
@@ -37,7 +37,7 @@ self.onmessage = (e: MessageEvent) => {
       }
       case 'm3u': {
         const tell = (entries: number, share: number) => post({ id: m.id, progress: [entries, share] });
-        post({ id: m.id, entries: parseM3u(m.text || '', tell), guideUrls: m3uGuideUrls(m.text || '') });
+        post({ id: m.id, entries: parseM3u(m.text || '', m.list, tell), guideUrls: m3uGuideUrls(m.text || '') });
         return;
       }
       case 'series': {

@@ -3,7 +3,8 @@ import { t } from '../i18n';
 import type { EpgGuide } from './epg';
 import type { Episode, Movie, Series, SeriesDetail } from './models';
 
-export { asInt, asStr } from './values';
+export { isAdultCategory } from './models';
+export { asInt, asStr, stableHash } from './values';
 
 export interface Category {
   id: string;
@@ -75,13 +76,6 @@ export interface ContentSource {
   hideAdult: boolean;
   /** Lists only what a kids profile may see (see kids.ts). */
   kidsOnly: boolean;
-}
-
-const adultName = /(^|[^a-z])(xxx|adult(?:[oa]|e)?s?|porn\w*|er[oó]ti[ck][oa]?s?|hentai|sexo?|sexy|playboy|brazzers|erwachsene|x-?rated|mayores de 18(?!\d)|r-?18(?!\d))(?![a-z])|\+ ?18(?!\d)|(^|\D)18 ?\+|🔞/i;
-
-/** Whether a category's name says it is for adults ("XXX", "Adultos", "+18", ...). */
-export function isAdultCategory(name: string): boolean {
-  return adultName.test(name);
 }
 
 export type SourceError =
@@ -193,18 +187,4 @@ export async function download(url: string, timeoutMs: number, given?: AbortCont
   }
   if (res.status !== 200) throw statusError(res.status);
   return res;
-}
-
-/**
- * A short hash of [s] that is the same on every device, as the Flutter app makes it: 64-bit
- * FNV-1a over UTF-8, in hex. Ids made from it match between the two apps.
- */
-export function stableHash(s: string): string {
-  let h = BigInt('0xcbf29ce484222325');
-  const prime = BigInt('0x100000001b3');
-  const mask = BigInt('0xffffffffffffffff');
-  for (const b of new TextEncoder().encode(s)) {
-    h = ((h ^ BigInt(b)) * prime) & mask;
-  }
-  return h.toString(16).padStart(16, '0');
 }

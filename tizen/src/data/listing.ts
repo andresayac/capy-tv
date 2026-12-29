@@ -2,7 +2,7 @@
 // or a kind's categories, indexed by category, with what the panel marks as adult. Built where it
 // is parsed, which for big lists is the parsing worker (src/workers/catalog.ts): nothing here
 // reaches beyond the models.
-import { isAdultTitle, movieFromJson, seriesFromJson, untitled, untitledName } from './models';
+import { firstOf, isAdultTitle, movieFromJson, seriesFromJson, untitled, untitledName } from './models';
 import type { Category, LiveChannel } from './source';
 import { asInt, asStr } from './values';
 
@@ -14,7 +14,7 @@ export function liveFromJson(j: Record<string, unknown>): LiveChannel {
     icon: asStr(j.stream_icon),
     // With none, its name: the guide's own names for its channels are matched by it (see EpgGuide.matched)
     epgId: asStr(j.epg_channel_id) || asStr(j.name),
-    categoryId: asStr(j.category_id),
+    categoryId: firstOf(j.category_id), // some panels send a list
     archiveDays: asInt(j.tv_archive) === 1 ? asInt(j.tv_archive_duration) || 0 : 0,
   };
 }
@@ -54,10 +54,10 @@ export function buildListing<T>(raw: Iterable<Record<string, unknown>>, fromJson
   for (const j of raw) {
     i++;
     const cats: string[] = [];
-    const first = asStr(j.category_id);
-    if (first) cats.push(first);
-    if (Array.isArray(j.category_ids)) {
-      for (const x of j.category_ids) {
+    // An item may be in several (category_ids, besides category_id); some panels send category_id
+    // itself as a list
+    for (const ids of [j.category_id, j.category_ids]) {
+      for (const x of Array.isArray(ids) ? ids : [ids]) {
         const c = asStr(x);
         if (c && cats.indexOf(c) < 0) cats.push(c);
       }

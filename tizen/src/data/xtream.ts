@@ -33,7 +33,7 @@ export function normalizeServer(server: string): string {
     throw new SourceException('badAddress');
   }
   if (!u.hostname || s.indexOf(' ') >= 0 || (u.protocol !== 'http:' && u.protocol !== 'https:')) throw new SourceException('badAddress');
-  const path = u.pathname.replace(/\/(player_api|get)\.php$/, '').replace(/\/+$/, '');
+  const path = u.pathname.replace(/\/(player_api|get|xmltv)\.php$/, '').replace(/\/+$/, '');
   return `${u.protocol}//${u.host}${path}`;
 }
 
@@ -424,7 +424,9 @@ export class XtreamSource implements ContentSource {
     const offset = server === undefined || server === -new Date().getTimezoneOffset() ? -start.getTimezoneOffset() : server;
     const t = new Date(start.getTime() + offset * 60000);
     const s = `${t.getUTCFullYear()}-${two(t.getUTCMonth() + 1)}-${two(t.getUTCDate())}:${two(t.getUTCHours())}-${two(t.getUTCMinutes())}`;
-    return `${this.base}/timeshift/${this.u}/${this.p}/${Math.round(minutes)}/${s}/${c.id}.ts`;
+    // The start goes to the minute: the seconds left off it are asked for too, or the end is missing
+    const length = Math.max(1, Math.ceil((t.getUTCSeconds() + Math.round(minutes * 60)) / 60));
+    return `${this.base}/timeshift/${this.u}/${this.p}/${length}/${s}/${c.id}.ts`;
   }
 
   /** The outputs the account allows, learned at login: none known, any. */
