@@ -12,7 +12,6 @@ import '../data/settings.dart';
 import '../data/source.dart';
 import '../data/trending.dart';
 import '../device.dart';
-import '../player/play.dart';
 import 'common.dart';
 import 'detail_screens.dart';
 import 'preview.dart';
@@ -190,7 +189,7 @@ class _MovieItem extends CatalogItem {
   // With its other versions, should this one fail
   @override
   void Function(BuildContext context) get play =>
-      (c) => playQueue(c, [movieItem(_source, _m)]);
+      (c) => playMovie(c, _source, _m);
 
   @override
   Future<String?> Function() get trailer =>

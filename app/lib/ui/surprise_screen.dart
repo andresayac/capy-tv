@@ -7,7 +7,7 @@ import '../data/profiles.dart';
 import '../data/source.dart';
 import '../data/surprise.dart';
 import '../l10n/app_localizations.dart';
-import '../player/play.dart';
+import '../platform.dart';
 import 'backdrop.dart';
 import 'catalog.dart';
 import 'common.dart';
@@ -137,22 +137,23 @@ class _SurpriseScreenState extends State<SurpriseScreen> {
               label: _pick == null ? l.surpriseGo : l.surpriseAnother,
               onPressed: () => _next(data),
             ),
-            // Everyone in the room votes from their phone
-            SecondaryButton(
-              icon: Icons.how_to_vote_outlined,
-              label: l.movieNight,
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => MovieNightScreen(
-                    source: widget.source,
-                    data: data,
-                    library: widget.library,
-                    mood: _mood,
-                    series: series,
+            // Everyone in the room votes from their phone, on a page a browser cannot serve them
+            if (!isWeb)
+              SecondaryButton(
+                icon: Icons.how_to_vote_outlined,
+                label: l.movieNight,
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MovieNightScreen(
+                      source: widget.source,
+                      data: data,
+                      library: widget.library,
+                      mood: _mood,
+                      series: series,
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 28),
@@ -214,7 +215,7 @@ class _Pick extends StatelessWidget {
                       PrimaryButton(
                         icon: Icons.play_arrow_rounded,
                         label: l.play,
-                        onPressed: () => playQueue(context, [movieItem(source, pick as Movie)]),
+                        onPressed: () => playMovie(context, source, pick as Movie),
                       ),
                     SecondaryButton(
                       icon: Icons.info_outline_rounded,

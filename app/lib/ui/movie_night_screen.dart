@@ -10,7 +10,6 @@ import '../data/settings.dart';
 import '../data/source.dart';
 import '../data/surprise.dart';
 import '../device.dart';
-import '../player/play.dart';
 import '../remote/companion_server.dart';
 import '../remote/companion_strings.dart';
 import '../remote/movie_night.dart';
@@ -49,6 +48,7 @@ class _MovieNightScreenState extends State<MovieNightScreen> {
   late final List<Object> _picks; // the Movie or Series behind each title
   late final MovieNight _night;
   var _started = false;
+  var _failed = false; // the page to vote on could not be served
   NightTitle? _winner;
 
   @override
@@ -83,7 +83,10 @@ class _MovieNightScreenState extends State<MovieNightScreen> {
     _server.night = _night;
     _server
         .hold(settings: SettingsScope.maybeOf(context), strings: companionStrings(context.l10n))
-        .then((_) => mounted ? setState(() {}) : null);
+        .then(
+          (_) => mounted ? setState(() {}) : null,
+          onError: (Object _) => mounted ? setState(() => _failed = true) : null,
+        );
   }
 
   @override
@@ -109,11 +112,28 @@ class _MovieNightScreenState extends State<MovieNightScreen> {
               )
             : ListenableBuilder(
                 listenable: Listenable.merge([_server, _night]),
-                builder: (context, _) => _winner == null ? _voting(context) : _won(context, _winner!),
+                builder: (context, _) {
+                  if (_winner case final winner?) return _won(context, winner);
+                  // No phone can get here to vote: said, as where one is connected (ConnectScreen)
+                  if (_failed || (_server.running && !_server.reachable)) return _noNetwork(context);
+                  if (!_server.running) return const Center(child: CapyStatus(mood: CapyMood.loading));
+                  return _voting(context);
+                },
               ),
       ),
     );
   }
+
+  Widget _noNetwork(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(32),
+      child: CapyMessage(
+        mood: CapyMood.offline,
+        text: context.l10n.connectNoNetwork,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    ),
+  );
 
   Widget _voting(BuildContext context) {
     final l = context.l10n;
@@ -121,7 +141,7 @@ class _MovieNightScreenState extends State<MovieNightScreen> {
     final top = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (link != null && _server.reachable) QrCard(data: link.toString(), size: isTv ? 160 : 200),
+        if (link != null) QrCard(data: link.toString(), size: isTv ? 160 : 200),
         const SizedBox(width: 32),
         Expanded(
           child: Column(
@@ -257,7 +277,7 @@ class _MovieNightScreenState extends State<MovieNightScreen> {
                           autofocus: true,
                           icon: Icons.play_arrow_rounded,
                           label: l.play,
-                          onPressed: () => playQueue(context, [movieItem(widget.source, pick)]),
+                          onPressed: () => playMovie(context, widget.source, pick),
                         ),
                       SecondaryButton(
                         autofocus: pick is! Movie,

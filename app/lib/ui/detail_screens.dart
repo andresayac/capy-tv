@@ -310,6 +310,43 @@ class _MoreLikeThisState extends State<_MoreLikeThis> {
       _list.isEmpty ? const SizedBox.shrink() : ItemRail(title: context.l10n.moreLikeThis, items: _list);
 }
 
+var _askingRating = false; // of a movie about to play: pressed again meanwhile, once is enough
+
+/// Whether this profile may play [m]: a kids profile, and a movie rated for adults (R, NC-17, TV-MA,
+/// 18), takes a grown-up's PIN; with no PIN set, nothing tells a grown-up apart, and it does not
+/// play. Lists seldom say the rating: unless [m] is the full record already ([full]), that is asked
+/// for first. One that does not come leaves the movie as listed, among what the profile may see:
+/// asking for the PIN then would keep a child from every movie of a slow panel.
+Future<bool> mayPlay(BuildContext context, ContentSource source, Movie m, {bool full = false}) async {
+  if (!ProfileStore.instance.current.kids) return true;
+  var rating = m.ageRating;
+  if (rating == null && !full && source is MovieDetails) {
+    if (_askingRating) return false;
+    _askingRating = true;
+    try {
+      rating = (await (source as MovieDetails).movieDetail(m).timeout(const Duration(seconds: 6))).ageRating;
+    } on Object {
+      // As listed, then
+    } finally {
+      _askingRating = false;
+    }
+    if (!context.mounted) return false;
+  }
+  if (!isAdultRating(rating)) return true;
+  if (adultActionsHidden) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.kidsAdultTitle)));
+    return false;
+  }
+  return confirmPin(context);
+}
+
+/// Plays [m] from wherever it is offered with a Play of its own, if the profile may ([mayPlay]).
+Future<void> playMovie(BuildContext context, ContentSource source, Movie m) async {
+  if (!await mayPlay(context, source, m) || !context.mounted) return;
+  // With its other versions, should this one fail
+  await playQueue(context, [movieItem(source, m)]);
+}
+
 class MovieDetailScreen extends StatelessWidget {
   const MovieDetailScreen({
     super.key,
@@ -332,21 +369,11 @@ class MovieDetailScreen extends StatelessWidget {
   List<Movie> get _versions =>
       versions.isNotEmpty ? versions : currentCatalog.value?.loaded?.versionsOf(movie) ?? const [];
 
-  /// Whether this profile may play [m]: a kids profile, and a movie its own page rates for adults
-  /// (R, NC-17, TV-MA, 18), which the lists did not say, takes a grown-up's PIN; with no PIN set,
-  /// nothing tells a grown-up apart, and it does not play.
-  static Future<bool> _forThisProfile(BuildContext context, Movie m) async {
-    if (!ProfileStore.instance.current.kids || !isAdultRating(m.ageRating)) return true;
-    if (adultActionsHidden) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.kidsAdultTitle)));
-      return false;
-    }
-    return confirmPin(context);
-  }
-
   Widget _page(BuildContext context, Movie m, {bool loading = false}) {
     final l = context.l10n;
     final saved = LibraryScope.maybeOf(context)?.entry(MediaRef.movie(m));
+    // The listing's record, while the full one loads or as it failed: what it is rated is not known
+    final full = !identical(m, movie);
     // One this list cannot play (saved from My list when the playlist was another kind, or gone
     // from it): the page still opens, and Play says why
     PlayItem? playable;
@@ -377,8 +404,7 @@ class MovieDetailScreen extends StatelessWidget {
             icon: Icons.play_arrow_rounded,
             label: saved != null && saved.resumable ? '${l.continueAction} · ${_clock(saved.position)}' : l.play,
             onPressed: () async {
-              if (!await _forThisProfile(context, m)) return;
-              if (!context.mounted) return;
+              if (!await mayPlay(context, source, m, full: full) || !context.mounted) return;
               switch (playable) {
                 // With its other versions, should this one fail
                 case final item?:
@@ -394,7 +420,7 @@ class MovieDetailScreen extends StatelessWidget {
               icon: Icons.cast_rounded,
               label: l.sendTo,
               onPressed: () async {
-                if (!await _forThisProfile(context, m) || !context.mounted) return;
+                if (!await mayPlay(context, source, m, full: full) || !context.mounted) return;
                 final messenger = ScaffoldMessenger.of(context);
                 final from = saved != null && saved.resumable ? saved.position : Duration.zero;
                 final to = await sendTo(context, ref: MediaRef.movie(m), item: item, position: from);
@@ -601,7 +627,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
           ),
         if (seasons.length > 1)
           SizedBox(
-            height: 60,
+            height: chipRowHeight(context) + 4, // its 16 around the chips, and 4 more here
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.fromLTRB(pad, 12, pad, 8),
@@ -887,127 +913,151 @@ Future<void> showChannelGuide(BuildContext context, ContentSource source, LiveCh
           playMedia(context, url: url, title: c.name, subtitle: '${e.title} · ${dayAndClock(context, e.start)}');
         }
 
-        return AsyncView<List<EpgEntry>>(
-          // The guide's, unless it has nothing from now on for the channel (left out, or a copy kept
-          // from before the provider's guide failed): then the provider's for this channel alone
-          load: () async => switch (guide?.upcoming(c.epgId) ?? const []) {
-            final upcoming when upcoming.isNotEmpty => upcoming,
-            _ => source.shortEpg(c),
-          },
-          builder: (_, epg) => Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 56,
-                      height: 40,
-                      child: NetImage(c.icon, fit: BoxFit.contain, icon: Icons.tv_rounded),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(c.name, style: Theme.of(context).textTheme.titleLarge)),
-                  ],
-                ),
-                if (c.hasArchive) ...[
-                  const SizedBox(height: 6),
-                  Text(l.catchupDays(c.archiveDays), style: const TextStyle(color: AppColors.text)),
-                ],
-                const SizedBox(height: 12),
-                if (epg.isEmpty)
+        // From now on ([epg]), then what can be watched again. With a remote each is a stop, so the ones
+        // below come into view (on a TV a stop with nothing to do). All built, a handful: a lazy list
+        // would leave the remote no way to those not yet built
+        Widget programmes(List<EpgEntry> epg, {required Widget none}) => SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (epg.isEmpty) none,
+              for (final (i, e) in [...epg, ...earlier].indexed) ...[
+                if (i == epg.length && earlier.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Text(l.noGuide, style: const TextStyle(color: AppColors.muted)),
+                    padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
+                    child: Semantics(
+                      header: true,
+                      child: Text(l.watchAgain, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
                   ),
-                // The programmes scroll between the channel and its buttons; with a remote each is
-                // a stop, so the ones below come into view (on a TV a stop with nothing to do). All
-                // built, a handful: a lazy list would leave the remote no way to those not yet built
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                Focusable(
+                  scale: 1,
+                  radius: 10,
+                  onTap: i < epg.length ? null : () => again(e),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final (i, e) in [...epg, ...earlier].indexed) ...[
-                          if (i == epg.length && earlier.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
-                              child: Semantics(
-                                header: true,
-                                child: Text(l.watchAgain, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        SizedBox(
+                          width: 70,
+                          child: e.isNow()
+                              ? Text(
+                                  l.nowPlaying.toUpperCase(),
+                                  style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1),
+                                )
+                              : i >= epg.length
+                              ? const Icon(Icons.replay_rounded, size: 20, color: AppColors.muted)
+                              : Text(hm(e.start), style: const TextStyle(color: AppColors.muted)),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(e.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              Text(
+                                i >= epg.length
+                                    ? '${dayAndClock(sheet, e.start)} – ${hm(e.end)}'
+                                    : '${hm(e.start)} – ${hm(e.end)}',
+                                style: const TextStyle(color: AppColors.muted, fontSize: 12),
                               ),
-                            ),
-                          Focusable(
-                            scale: 1,
-                            radius: 10,
-                            onTap: i < epg.length ? null : () => again(e),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  SizedBox(
-                                    width: 70,
-                                    child: e.isNow()
-                                        ? Text(
-                                            l.nowPlaying.toUpperCase(),
-                                            style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1),
-                                          )
-                                        : i >= epg.length
-                                        ? const Icon(Icons.replay_rounded, size: 20, color: AppColors.muted)
-                                        : Text(hm(e.start), style: const TextStyle(color: AppColors.muted)),
-                                  ),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(e.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                        Text(
-                                          i >= epg.length
-                                              ? '${dayAndClock(sheet, e.start)} – ${hm(e.end)}'
-                                              : '${hm(e.start)} – ${hm(e.end)}',
-                                          style: const TextStyle(color: AppColors.muted, fontSize: 12),
-                                        ),
-                                        if (e.description != null)
-                                          Text(
-                                            e.description!,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(color: AppColors.muted),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                              if (e.description != null)
+                                Text(
+                                  e.description!,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: AppColors.muted),
+                                ),
+                            ],
                           ),
-                        ],
+                        ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    PrimaryButton(
-                      autofocus: true,
-                      icon: Icons.play_arrow_rounded,
-                      label: l.watchLive,
-                      onPressed: () {
-                        Navigator.pop(sheet);
-                        // the screen's context, not the closed sheet's
-                        playMedia(context, url: source.liveUrl(c), title: c.name, ref: MediaRef.channel(c));
-                      },
-                    ),
-                    FavoriteButton(ref: MediaRef.channel(c)),
-                  ],
-                ),
               ],
-            ),
+            ],
+          ),
+        );
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SizedBox(
+                    width: 56,
+                    height: 40,
+                    child: NetImage(c.icon, fit: BoxFit.contain, icon: Icons.tv_rounded),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(c.name, style: Theme.of(context).textTheme.titleLarge)),
+                ],
+              ),
+              if (c.hasArchive) ...[
+                const SizedBox(height: 6),
+                Text(l.catchupDays(c.archiveDays), style: const TextStyle(color: AppColors.text)),
+              ],
+              const SizedBox(height: 12),
+              // The programmes alone wait for the provider, or say that it failed: the channel plays and
+              // goes to the favorites all the same. They scroll between the channel and its buttons
+              Flexible(
+                child: AsyncView<List<EpgEntry>>(
+                  // The guide's, unless it has nothing from now on for the channel (left out, or a copy kept
+                  // from before the provider's guide failed): then the provider's for this channel alone
+                  load: () async => switch (guide?.upcoming(c.epgId) ?? const []) {
+                    final upcoming when upcoming.isNotEmpty => upcoming,
+                    _ => source.shortEpg(c),
+                  },
+                  loading: const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      heightFactor: 1,
+                      child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                    ),
+                  ),
+                  failed: (_, error, retry) => programmes(
+                    const [],
+                    none: Row(
+                      children: [
+                        Expanded(
+                          child: Text(errorText(l, error), style: const TextStyle(color: AppColors.muted)),
+                        ),
+                        const SizedBox(width: 12),
+                        SecondaryButton(icon: Icons.refresh_rounded, label: l.retry, onPressed: retry),
+                      ],
+                    ),
+                  ),
+                  builder: (_, epg) => programmes(
+                    epg,
+                    none: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Text(l.noGuide, style: const TextStyle(color: AppColors.muted)),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  PrimaryButton(
+                    autofocus: true,
+                    icon: Icons.play_arrow_rounded,
+                    label: l.watchLive,
+                    onPressed: () {
+                      Navigator.pop(sheet);
+                      // the screen's context, not the closed sheet's
+                      playMedia(context, url: source.liveUrl(c), title: c.name, ref: MediaRef.channel(c));
+                    },
+                  ),
+                  FavoriteButton(ref: MediaRef.channel(c)),
+                ],
+              ),
+            ],
           ),
         );
       },

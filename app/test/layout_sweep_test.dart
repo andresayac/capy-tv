@@ -49,6 +49,10 @@ void main() {
         genre: 'Action, Drama',
       ),
     ),
+    'a series': () => SeriesDetailScreen(
+      source: FakeSource(),
+      series: const Series(id: 's', name: 'A Series'),
+    ),
     'the guide': () => GuideScreen(
       source: FakeSource(),
       guide: ValueNotifier(EpgGuide.loading),
@@ -79,5 +83,22 @@ void main() {
         });
       }
     }
+  }
+
+  for (final scale in _textScales) {
+    // Cut by their row, not spilling out of it: no error says so
+    testWidgets('the season chips of a series, text at ${scale}x, are whole', (t) async {
+      t.view.physicalSize = const Size(1280, 2400);
+      t.view.devicePixelRatio = 1;
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpWidget(app(screens['a series']!()));
+      for (var i = 0; i < 6; i++) {
+        await t.pump(const Duration(milliseconds: 500));
+      }
+      final label = t.renderObject<RenderBox>(find.text('Season 2'));
+      expect(label.size.height, greaterThanOrEqualTo(label.getMaxIntrinsicHeight(double.infinity)));
+    });
   }
 }
