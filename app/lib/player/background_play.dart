@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../device.dart';
@@ -14,7 +15,11 @@ import '../platform.dart';
 abstract final class BackgroundPlay {
   static const _channel = MethodChannel('iptv_player/media');
 
-  static bool get available => isAndroid && !isTv;
+  static bool get available => availableForTests ?? (isAndroid && !isTv);
+
+  /// The tests run where there are no such controls.
+  @visibleForTesting
+  static bool? availableForTests;
 
   static final _claims = <({Object owner, void Function(String, Duration?) onAction, void Function()? onRegain})>[];
   static var _listening = false;

@@ -53,7 +53,8 @@ class ChromecastCast {
     };
   }
 
-  ({CastPhase phase, Duration? duration})? _told; // what the notification was last told
+  /// What the notification was last told, and for how long.
+  ({CastPhase phase, Duration? duration, Duration position, Stopwatch since})? _told;
   VoidCallback? _listener;
   var _over = false;
 
@@ -401,9 +402,18 @@ class ChromecastService {
     final words = cast._words;
     // Only the cast on now, while it is on: a stop under way does not bring it back
     if (words == null || !BackgroundPlay.available || st.phase == CastPhase.ended || current.value != cast) return;
-    final told = (phase: st.phase, duration: st.duration);
-    if (told == cast._told) return;
-    cast._told = told;
+    if (cast._told case final last? when last.phase == st.phase && last.duration == st.duration) {
+      // It moves the position on by itself while the TV plays: told again only when that is not
+      // where the TV is, as after a seek while paused, which changes nothing else
+      final there = last.position + (st.phase == CastPhase.playing ? last.since.elapsed : Duration.zero);
+      if (cast.item.isLive || (st.position - there).abs() <= const Duration(seconds: 2)) return;
+    }
+    final told = cast._told = (
+      phase: st.phase,
+      duration: st.duration,
+      position: st.position,
+      since: Stopwatch()..start(),
+    );
     unawaited(
       BackgroundPlay.show(
         cast,
