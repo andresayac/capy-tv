@@ -16,6 +16,7 @@ const FADE_OUT = 300;
 
 let timer = 0;
 let showing = false;
+let leaveNow: (() => void) | null = null; // while it shows
 let playing = false;
 let relocking = false;
 let hiddenAt = 0;
@@ -71,6 +72,12 @@ function restart(): void {
   // Not while something plays: a movie is no still picture
   if (minutes <= 0 || showing || player.state !== 'idle') return;
   timer = window.setTimeout(show, minutes * 60000);
+}
+
+/** As a key does: the screensaver goes, and its wait starts again. For something to be seen now. */
+export function wake(): void {
+  restart();
+  if (leaveNow) leaveNow();
 }
 
 /**
@@ -146,7 +153,9 @@ function ScreenSaver({ gone }: { gone: () => void }) {
       leave();
     };
     document.addEventListener('keydown', key, true);
+    leaveNow = leave;
     return () => {
+      leaveNow = null;
       clearInterval(clock);
       clearTimeout(covered);
       unlisten();

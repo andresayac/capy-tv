@@ -1451,8 +1451,80 @@ abstract class AppLocalizations {
   /// No description provided for @webRelayPrivacy.
   ///
   /// In en, this message translates to:
-  /// **'The server only passes along what this phone and {device} say to each other, locked with a key that only the two of them have.'**
+  /// **'What this phone and {device} say to each other travels locked: nobody on the way can read it. This page comes from the server, so use one you trust.'**
   String webRelayPrivacy(String device);
+
+  /// No description provided for @webRelayDownloadHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved on this phone as a file, once you accept it on {device}, with its own remote.'**
+  String webRelayDownloadHint(String device);
+
+  /// No description provided for @webRelayRestoreHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Lists already there are updated, not duplicated. You accept it on {device}, with its own remote.'**
+  String webRelayRestoreHint(String device);
+
+  /// No description provided for @webRelaySigningIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept it on the TV, then it takes a few seconds…'**
+  String get webRelaySigningIn;
+
+  /// No description provided for @webRelayRefused.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing was done: it was not accepted on {device}. Try again, and accept it there with its own remote.'**
+  String webRelayRefused(String device);
+
+  /// No description provided for @phoneBackupTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Send a backup to the phone?'**
+  String get phoneBackupTitle;
+
+  /// No description provided for @phoneBackupBody.
+  ///
+  /// In en, this message translates to:
+  /// **'A phone asks for everything on this TV: your lists with their passwords, every profile with its PIN and what each one watched, and your settings.'**
+  String get phoneBackupBody;
+
+  /// No description provided for @phoneRestoreTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore a backup from the phone?'**
+  String get phoneRestoreTitle;
+
+  /// No description provided for @phoneRestoreBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Its lists, profiles and history are added to this TV, and its passwords, PIN and settings can take the place of the ones here.'**
+  String get phoneRestoreBody;
+
+  /// No description provided for @phoneSignInTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to sync as {email}?'**
+  String phoneSignInTitle(String email);
+
+  /// No description provided for @phoneSignInBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On {server}. That account gets everything on this TV: your lists with their passwords, every profile with its PIN and what each one watched.'**
+  String phoneSignInBody(String server);
+
+  /// No description provided for @phoneOnlyYou.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept only if you are the one asking, with this TV\'s own remote: the phone\'s does not work here.'**
+  String get phoneOnlyYou;
+
+  /// No description provided for @phoneAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept'**
+  String get phoneAccept;
 
   /// No description provided for @webUp.
   ///

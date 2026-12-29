@@ -300,9 +300,18 @@ QR it shows takes the phone to `/companion` here with the room and the session k
 address's `#fragment`, which browsers never send. From then on, the phone and the TV post messages
 for each other and long-poll for their own.
 
-Every message is sealed on the phone or the TV with that key (ChaCha20-Poly1305), so the server
-only ever carries text it cannot read, and could not alter without the other side noticing. It
-needs no account: knowing a room's id is what lets a phone in, so ids are 128 random bits and
+Every message is sealed on the phone or the TV with that key (ChaCha20-Poly1305). That protects it
+from whoever watches the connection, from a proxy in between that only passes it along, and from what
+is logged or kept in memory here: nobody there can read it, or change it unnoticed. It does **not**
+protect it from the server itself, which serves the page that reads the key: whoever controls the
+server could serve a changed page, and get the key and what is typed on it, the sync account's
+password included. Use a server you trust, such as your own. For the same reason, the TV asks on its
+screen, and for the parental PIN when there is one, before it sends a backup (every playlist's
+password is in it), restores one or signs in to an account from the phone. Only the TV's own remote
+answers, not the phone's, and after 45 seconds the answer is no. None of this is so for the devices
+that serve the page themselves.
+
+The bridge needs no account: knowing a room's id is what lets a phone in, so ids are 128 random bits and
 never logged. Rooms live in memory only, and end 15 minutes after the TV last used them (a phone left
 on the page does not keep a room going: with the TV switched off, the page says the room expired),
 2 minutes after they open if the TV never reads from them, after 12 hours in any case (the TV then

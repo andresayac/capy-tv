@@ -6,8 +6,8 @@
 // device sends here, a series' episodes and intro, and the stream info. Then what the screens around
 // it do: OK pressed twice while the provider answers, a film that drops while paused, a day's time
 // used up, a panel left open at the end, a movie for adults in a kids profile, the PIN and its wait, a
-// profile changed on another device, a playlist from the phone, dates in the app's language, and the
-// guide searched.
+// profile changed on another device, a playlist from the phone, what the TV asks before a phone gets or
+// changes everything, dates in the app's language, and the guide searched.
 //
 //   node scripts/build.mjs && node scripts/player-test.mjs        exits 1 when a check fails
 import { createHash } from 'node:crypto';
@@ -1500,6 +1500,94 @@ const added = (await lists()).at(-1);
 check('a provider\'s link whose panel has its API closed is saved as the list it also is', sent[0] === 200 && added.type === 'm3u' && added.url === providerLink, says(sent, added));
 sent = await fromPhone({ type: 'xtream', name: 'Closed', url: ORIGIN, username: 'closed', password: 'p' });
 check('an account typed in with no link says what is wrong, as before', sent[0] === 422 && (await lists()).length === 2, says(sent));
+await tv.close();
+
+// What a phone asks for that hands out every password, or can change them: someone at the TV accepts it
+const asks = (method, path, body) => page.evaluate(([m, p, b]) => {
+  const c = window.capyCompanion;
+  window.__answer = null;
+  c.answer({ id: '2', method: m, path: p, body: b && { sealed: c.seal.seal(p, b) } }).then(([status, a]) => (window.__answer = [status, a.sealed ? c.seal.open(p, a.sealed) : a]));
+}, [method, path, body]);
+const answered = () => page.evaluate(() => window.__answer);
+const theAnswer = async () => (await until('the answer', answered, 5000).catch(() => {}), (await answered()) || []);
+const question = () => page.evaluate(() => (document.querySelector('[data-layer="dialog"]') || { innerText: '' }).innerText);
+const asked = async (what) => (await until('the question', async () => what.test(await question()), 3000).catch(() => {}), what.test(await question()));
+/** What the page's remote sends, sealed with the session's key as the page does. */
+const phoneSends = (...messages) => page.evaluate((all) => {
+  const c = window.capyCompanion;
+  for (const m of all) c.handle(c.seal.seal('relay/tv', m));
+}, messages);
+tv = await boot();
+await atHome();
+await asks('GET', '/api/backup');
+check('a backup asked for from the phone waits for an OK on the TV, which says what is in it', (await asked(/Send a backup to the phone\?/)) && /lists with their passwords/.test(await question()) && !(await answered()), says(await question(), await answered()));
+await wait(1100);
+await phoneSends({ type: 'key', key: 'right' }, { type: 'key', key: 'ok' });
+await wait(300);
+check('which the phone cannot give itself', /Send a backup/.test(await question()) && !(await answered()), says(await answered()));
+await page.keyboard.press('Enter');
+let answer = await theAnswer();
+check('OK alone refuses it, and the phone is told', says(...answer) === '[403,{"error":"refused"}]' && !(await question()), says(answer));
+const told = await page.evaluate(() => window.capyCompanion.info().strings.error_refused);
+check('in words its page has from this TV', /not accepted on \{device\}/.test(told), told);
+await asks('GET', '/api/backup');
+await asked(/Send a backup/);
+await page.keyboard.press('ArrowRight');
+await page.keyboard.press('Enter');
+await wait(300);
+check('a Right and an OK meant for what was on screen accept nothing', !(await answered()), says(await answered()));
+await wait(900);
+await page.keyboard.press('Enter');
+answer = await theAnswer();
+check('accepted, the phone has the backup', answer[0] === 200 && answer[1].playlists[0].password === 'p', says(answer));
+
+await phoneSends({ type: 'key', key: 'down' }); // the phone is the remote again
+const backup = { ...answer[1], playlists: [{ ...answer[1].playlists[0], password: 'theirs' }] };
+await asks('POST', '/api/backup', backup);
+check('a backup from the phone waits too, with nothing changed yet', (await asked(/Restore a backup/)) && (await lists())[0].password === 'p', says(await question(), await lists()));
+await asks('GET', '/api/backup');
+check('and something else asked for meanwhile is refused, not put in its place', (await theAnswer())[0] === 403 && /Restore a backup/.test(await question()), says(await answered(), await question()));
+await page.keyboard.press('Escape');
+await until('it to close', async () => !(await question()), 3000).catch(() => {});
+check('Back refuses it', (await lists())[0].password === 'p', says(await lists()));
+await asks('POST', '/api/backup', backup);
+await asked(/Restore a backup/);
+await wait(1100);
+await page.keyboard.press('ArrowRight');
+await page.keyboard.press('Enter');
+check('accepted, it is restored', (await theAnswer())[0] === 200 && (await lists())[0].password === 'theirs', says(await answered(), await lists()));
+
+await asks('POST', '/api/sync', { server: ORIGIN, email: 'a@b.test', password: 'secret123' });
+check('so does signing in, which sends it all to that account, saying which and where', (await asked(/Sign in to sync as a@b\.test\?/)) && (await question()).includes(ORIGIN), await question());
+await page.keyboard.press('Enter');
+check('refused, nobody is signed in', (await theAnswer())[0] === 403 && !(await page.evaluate(() => localStorage.getItem('sync.account'))), says(await answered()));
+// Nobody answers: with that wait cut short, if it is over before the page gives up (60 s); and the
+// screensaver's, of 5 minutes
+await page.evaluate(() => {
+  const real = window.setTimeout;
+  window.setTimeout = (f, ms, ...a) => real(f, (ms >= 40000 && ms <= 50000) || ms === 300000 ? 300 : ms, ...a);
+});
+await asks('GET', '/api/backup');
+answer = await theAnswer();
+check('with nobody at the TV it is refused before the page gives up, and the question goes', answer[0] === 403 && !(await question()), says(answer, await question()));
+const screensaver = () => page.evaluate(() => Array.from(document.body.children).some((e) => e.style.zIndex === '1000'));
+await until('the screensaver', screensaver, 5000);
+await wait(1200);
+await asks('GET', '/api/backup');
+await until('it to go', async () => !(await screensaver()), 3000).catch(() => {});
+check('the question is not left under the screensaver', !(await screensaver()), await question());
+await tv.close();
+
+tv = await boot({ seed: { profiles: { profiles: [{ id: 'main', name: 'Ana', at: 1 }], pin: pinOf('1234') } } });
+await atHome();
+await asks('GET', '/api/backup');
+check('with a parental PIN it takes the PIN', (await asked(/Send a backup to the phone\?/)) && (await page.locator('[data-layer="dialog"] [aria-label="0 of 4 digits"]').count()) === 1, await question());
+await typePin('9999');
+await wait(200);
+check('a wrong one sends nothing', !(await answered()) && /Send a backup/.test(await question()), says(await answered()));
+await typePin('1234');
+answer = await theAnswer();
+check('the right one sends it', answer[0] === 200 && answer[1].playlists.length === 1, says(answer));
 await tv.close();
 
 // Spanish chosen in Settings, on a TV in English

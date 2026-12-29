@@ -805,8 +805,57 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String webRelayPrivacy(String device) {
-    return 'The server only passes along what this phone and $device say to each other, locked with a key that only the two of them have.';
+    return 'What this phone and $device say to each other travels locked: nobody on the way can read it. This page comes from the server, so use one you trust.';
   }
+
+  @override
+  String webRelayDownloadHint(String device) {
+    return 'Saved on this phone as a file, once you accept it on $device, with its own remote.';
+  }
+
+  @override
+  String webRelayRestoreHint(String device) {
+    return 'Lists already there are updated, not duplicated. You accept it on $device, with its own remote.';
+  }
+
+  @override
+  String get webRelaySigningIn => 'Accept it on the TV, then it takes a few seconds…';
+
+  @override
+  String webRelayRefused(String device) {
+    return 'Nothing was done: it was not accepted on $device. Try again, and accept it there with its own remote.';
+  }
+
+  @override
+  String get phoneBackupTitle => 'Send a backup to the phone?';
+
+  @override
+  String get phoneBackupBody =>
+      'A phone asks for everything on this TV: your lists with their passwords, every profile with its PIN and what each one watched, and your settings.';
+
+  @override
+  String get phoneRestoreTitle => 'Restore a backup from the phone?';
+
+  @override
+  String get phoneRestoreBody =>
+      'Its lists, profiles and history are added to this TV, and its passwords, PIN and settings can take the place of the ones here.';
+
+  @override
+  String phoneSignInTitle(String email) {
+    return 'Sign in to sync as $email?';
+  }
+
+  @override
+  String phoneSignInBody(String server) {
+    return 'On $server. That account gets everything on this TV: your lists with their passwords, every profile with its PIN and what each one watched.';
+  }
+
+  @override
+  String get phoneOnlyYou =>
+      'Accept only if you are the one asking, with this TV\'s own remote: the phone\'s does not work here.';
+
+  @override
+  String get phoneAccept => 'Accept';
 
   @override
   String get webUp => 'Up';

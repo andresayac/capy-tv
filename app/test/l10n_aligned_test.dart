@@ -49,7 +49,16 @@ void main() {
         m[1]!: m[2]!,
     };
     expect(app, isNotEmpty);
-    // The TV reaches the phone through the server, not the Wi-Fi: these say so
-    expect(tv, {...app, 'lostConnection': 'webRelayLostConnection', 'privacy': 'webRelayPrivacy'});
+    // The TV reaches the phone through the server, not the Wi-Fi: these say so, and that it asks
+    // before it sends or takes everything
+    expect(tv, {
+      ...app,
+      'lostConnection': 'webRelayLostConnection',
+      'privacy': 'webRelayPrivacy',
+      'signingIn': 'webRelaySigningIn',
+      'downloadHint': 'webRelayDownloadHint',
+      'restoreHint': 'webRelayRestoreHint',
+      'error_refused': 'webRelayRefused',
+    });
   });
 }

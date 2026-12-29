@@ -16,6 +16,11 @@ import (
 // with a few texts of its own, in every language the app has (relay-texts.json, made from the app's
 // translations: see TestTheRelayTextsAreTheAppsOwn). Nothing in it is secret or personal: the room
 // and the key are in the address's #fragment, which browsers never send.
+//
+// That keeps what the phone and the device say from whoever watches the network, from proxies and
+// from logs, but not from this server: the page's script reads the key, so whoever changes the page
+// served here gets it, and what is typed there. The policy below comes from here too, and is no
+// protection from that. The TV asks its user before it sends or takes everything (tizen/src/remote/host.ts).
 
 //go:embed companion/index.html companion/seal.js companion/relay-texts.json
 var companionFiles embed.FS

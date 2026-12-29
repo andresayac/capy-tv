@@ -647,9 +647,43 @@ export async function showPinPad(title: string, check?: (pin: string) => boolean
   return pin === undefined ? null : pin;
 }
 
+/**
+ * Asks whether to accept what a phone wants, saying what it is: with the parental PIN when there
+ * is one, else with a button. False when it is refused, or nobody answers within [ms].
+ */
+export async function confirmFromPhone(title: string, body: string, ms: number): Promise<boolean> {
+  return !!(await showDialog<boolean>((done) => <PhoneQuestion title={title} body={body} ms={ms} done={done} />));
+}
+
+function PhoneQuestion({ title, body, ms, done }: { title: string; body: string; ms: number; done: (accepted: boolean) => void }) {
+  const since = useRef(Date.now());
+  useEffect(() => {
+    const id = window.setTimeout(() => done(false), ms);
+    return () => clearTimeout(id);
+  }, []);
+  const text = (
+    <div style={{ maxWidth: '64rem', wordBreak: 'break-word' }}>
+      <p class="muted" style={{ lineHeight: 1.4, margin: '1.2rem 0 0' }}>{body}</p>
+      <p style={{ lineHeight: 1.4, margin: '0.8rem 0 0' }}>{t('phoneOnlyYou')}</p>
+    </div>
+  );
+  if (profileStore.hasPin) return <PinPad title={title} body={text} check={(p) => profileStore.checkPin(p)} wrong={t('wrongPin')} limited done={(p) => done(p !== undefined)} />;
+  return (
+    <div class="dialog">
+      <h2 class="title-large" style={{ maxWidth: '64rem', wordBreak: 'break-word' }}>{title}</h2>
+      {text}
+      <div class="actions">
+        <SecondaryButton label={t('cancel')} onPressed={() => done(false)} autofocus />
+        {/* It comes up on its own: a Right and an OK meant for what was on screen accept nothing */}
+        <PrimaryButton label={t('phoneAccept')} onPressed={() => Date.now() - since.current > 1000 && done(true)} />
+      </div>
+    </div>
+  );
+}
+
 const LENGTH = 4;
 
-function PinPad({ title, check, wrong, forgot, limited, done }: { title: string; check?: (pin: string) => boolean; wrong?: string; forgot?: boolean; limited?: boolean; done: (pin?: string) => void }) {
+function PinPad({ title, body, check, wrong, forgot, limited, done }: { title: string; body?: ComponentChildren; check?: (pin: string) => boolean; wrong?: string; forgot?: boolean; limited?: boolean; done: (pin?: string) => void }) {
   const [pin, show] = useState('');
   // The digits so far, apart from what is drawn: on a slow TV a second key may come before that is
   // up to date, and one of the two would be lost
@@ -701,30 +735,39 @@ function PinPad({ title, check, wrong, forgot, limited, done }: { title: string;
     </div>
   );
   return (
-    <div class="dialog" style={{ minWidth: 0, background: 'var(--surface)', textAlign: 'center' }}>
-      <h2 class="title-large">{title}</h2>
-      {/* Voice Guide says how many digits are in, never which, as they change */}
-      <div class="row" role="status" aria-live="polite" aria-label={t('pinDigits', { count: pin.length, total: 4 })} style={{ justifyContent: 'center', marginTop: '1.8rem' }}>
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} style={{ width: '1.4rem', height: '1.4rem', margin: '0 0.8rem', borderRadius: '50%', border: '0.15rem solid var(--text)', background: i < pin.length ? 'var(--text)' : 'transparent' }} />
-        ))}
-      </div>
-      <div role="alert" style={{ height: '3rem', lineHeight: '3rem', color: 'var(--error)' }}>{wait > 0 ? t('pinWait', { seconds: wait }) : error ? wrong || '' : ''}</div>
-      {[['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']].map((row) => (
-        <div key={row[0]} class="row" style={{ justifyContent: 'center' }}>
-          {row.map((d) => key(d, d, () => type(d), d === '1'))}
-        </div>
-      ))}
-      <div class="row" style={{ justifyContent: 'center' }}>
-        {key('cancel', <Icon icon="close_rounded" size={24} />, () => done(), false, t('cancel'))}
-        {key('0', '0', () => type('0'))}
-        {key('back', <Icon icon="backspace_outlined" size={24} />, erase, false, t('backspace'))}
-      </div>
-      {forgot && (
-        <div class="row" style={{ justifyContent: 'center', marginTop: '0.8rem' }}>
-          <SecondaryButton label={t('forgotPin')} onPressed={() => done(FORGOT)} />
+    <div class="dialog row" style={{ minWidth: 0, background: 'var(--surface)' }}>
+      {/* Under the title there is no room for it, with large text */}
+      {body && (
+        <div style={{ width: '40rem', marginRight: '3.2rem' }}>
+          <h2 class="title-large" style={{ wordBreak: 'break-word' }}>{title}</h2>
+          {body}
         </div>
       )}
+      <div style={{ textAlign: 'center' }}>
+        {!body && <h2 class="title-large">{title}</h2>}
+        {/* Voice Guide says how many digits are in, never which, as they change */}
+        <div class="row" role="status" aria-live="polite" aria-label={t('pinDigits', { count: pin.length, total: 4 })} style={{ justifyContent: 'center', marginTop: '1.8rem' }}>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} style={{ width: '1.4rem', height: '1.4rem', margin: '0 0.8rem', borderRadius: '50%', border: '0.15rem solid var(--text)', background: i < pin.length ? 'var(--text)' : 'transparent' }} />
+          ))}
+        </div>
+        <div role="alert" style={{ height: '3rem', lineHeight: '3rem', color: 'var(--error)' }}>{wait > 0 ? t('pinWait', { seconds: wait }) : error ? wrong || '' : ''}</div>
+        {[['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']].map((row) => (
+          <div key={row[0]} class="row" style={{ justifyContent: 'center' }}>
+            {row.map((d) => key(d, d, () => type(d), d === '1'))}
+          </div>
+        ))}
+        <div class="row" style={{ justifyContent: 'center' }}>
+          {key('cancel', <Icon icon="close_rounded" size={24} />, () => done(), false, t('cancel'))}
+          {key('0', '0', () => type('0'))}
+          {key('back', <Icon icon="backspace_outlined" size={24} />, erase, false, t('backspace'))}
+        </div>
+        {forgot && (
+          <div class="row" style={{ justifyContent: 'center', marginTop: '0.8rem' }}>
+            <SecondaryButton label={t('forgotPin')} onPressed={() => done(FORGOT)} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -2,8 +2,10 @@
 // shows opens a page on the user's phone to add playlists with the phone's keyboard, use the phone
 // as a remote, sign this TV in to the sync account, move backups and vote on movie night. A
 // Samsung web app cannot listen on a port, so the page talks to this TV through the sync server's
-// bridge (relay.ts), every message sealed with a key that only the QR carries: the server cannot
-// read any of it. It runs only while some screen holds it.
+// bridge (relay.ts), every message sealed with a key that only the QR carries. That keeps it from
+// whoever watches the network, the proxies and the server's logs, but not from the server itself: it
+// serves the page, and a changed one could keep the key. So what hands out or takes in everything
+// waits for someone at this TV to accept it (see agreed). It runs only while some screen holds it.
 import { backupTooNew, exportBackup, importBackup, isBackup } from '../data/backup';
 import { createPlaylist, playlistStore, sameAccount, verifyPlaylist } from '../data/playlists';
 import { SourceException } from '../data/source';
@@ -13,6 +15,8 @@ import { SyncClient, SyncException } from '../sync/client';
 import { syncService } from '../sync/service';
 import { t } from '../i18n';
 import { asM3uList } from '../screens/playlists';
+import { confirmFromPhone } from '../screens/profiles';
+import { wake } from '../screens/screensaver';
 import { problemText } from '../screens/sync';
 import { Notifier } from '../ui/components';
 import { maybePop, toast } from '../ui/router';
@@ -42,6 +46,12 @@ interface Call {
  */
 const REMOTE_FRESH = 2 * 60 * 1000;
 
+/**
+ * How long the TV waits for someone to accept what a phone asks for. The page gives a backup up
+ * after 60 s, and what it sends has to travel and be read in that time too.
+ */
+const ACCEPT_WITHIN = 45 * 1000;
+
 /** Pauses between tries while the server cannot make a room: growing, up to a minute. */
 const RETRY_FIRST = 5000;
 const RETRY_MAX = 60000;
@@ -59,6 +69,7 @@ class CompanionHost extends Notifier {
   private lastRemote = 0; // when a phone last spoke as a remote
   private lastSeen = 0; // when a phone last sent anything (a call: a backup, signing in)
   private freshTimer = 0;
+  private asking = false; // whether to accept what a phone asked for: see agreed
   private eventListeners = new Set<(e: CompanionEvent) => void>();
   /** Why the bridge could not open (no server set, the server unreachable); null while fine. */
   failure: 'noServer' | 'unreachable' | null = null;
@@ -225,10 +236,11 @@ class CompanionHost extends Notifier {
     switch (m.type) {
       case 'key':
         this.heard();
-        return void pressRemoteKey(String(m.key));
+        // Whoever has the key could accept for themselves: that is for the TV's own remote
+        return this.asking ? undefined : void pressRemoteKey(String(m.key));
       case 'text':
         this.heard();
-        return typeRemoteText(String(m.text));
+        return this.asking ? undefined : typeRemoteText(String(m.text));
       case 'hello': // the remote opened on the page
       case 'alive': // and is still open there, every half minute
         if (!this.remotes) this.emit({ kind: 'remote' });
@@ -280,6 +292,7 @@ class CompanionHost extends Notifier {
       case 'POST /api/playlists':
         return this.addPlaylist(c);
       case 'GET /api/backup':
+        if (!(await this.agreed(t('phoneBackupTitle'), t('phoneBackupBody')))) return [403, { error: 'refused' }];
         return [200, { sealed: this.seal.seal('/api/backup', exportBackup()) }];
       case 'POST /api/backup':
         return this.restore(c);
@@ -296,6 +309,23 @@ class CompanionHost extends Notifier {
       }
       default:
         return [404, { error: 'not found' }];
+    }
+  }
+
+  /**
+   * Whether someone at this TV accepts what a phone asks for, with the parental PIN when there is
+   * one. For what hands out every password here (a backup, or an account that gets it all) or can
+   * change them and the PIN (a backup restored). One question at a time: another meanwhile is
+   * refused, rather than change what is on screen as OK is pressed.
+   */
+  private async agreed(title: string, body: string): Promise<boolean> {
+    if (this.asking) return false;
+    this.asking = true;
+    try {
+      wake(); // the question would be under the screensaver
+      return await confirmFromPhone(title, body, ACCEPT_WITHIN);
+    } finally {
+      this.asking = false;
     }
   }
 
@@ -351,6 +381,7 @@ class CompanionHost extends Notifier {
     if (data === null) return [400, { error: 'sealed' }];
     if (!isBackup(data)) return [400, { error: 'format' }];
     if (backupTooNew(data)) return [400, { error: 'newer' }];
+    if (!(await this.agreed(t('phoneRestoreTitle'), t('phoneRestoreBody')))) return [403, { error: 'refused' }];
     const result = importBackup(data, !!data.settings);
     this.emit({ kind: 'backup', added: result.added, updated: result.updated });
     return [200, { ok: true, ...result }];
@@ -364,6 +395,7 @@ class CompanionHost extends Notifier {
     const email = (j.email || '').trim();
     if (!server) return [400, { error: 'sync_address' }];
     if (!email || !j.password) return [400, { error: 'missing' }];
+    if (!(await this.agreed(t('phoneSignInTitle', { email }), t('phoneSignInBody', { server })))) return [403, { error: 'refused' }];
     // The password's key derivation runs on this TV's processor and takes a while: the TV says
     // so too, as its Sync screen does
     toast(t('webSigningIn'));

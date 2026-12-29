@@ -839,8 +839,57 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String webRelayPrivacy(String device) {
-    return 'El servidor solo pasa lo que se dicen este celular y $device, cerrado con una clave que solo tienen ellos dos.';
+    return 'Lo que se dicen este celular y $device viaja cerrado: nadie en el camino puede leerlo. Esta página viene del servidor, así que usa uno de confianza.';
   }
+
+  @override
+  String webRelayDownloadHint(String device) {
+    return 'Se guarda en este celular como archivo, cuando lo aceptes en $device con su propio control.';
+  }
+
+  @override
+  String webRelayRestoreHint(String device) {
+    return 'Las listas que ya existan se actualizan, no se duplican. Lo aceptas en $device, con su propio control.';
+  }
+
+  @override
+  String get webRelaySigningIn => 'Acéptalo en la TV; luego tarda unos segundos…';
+
+  @override
+  String webRelayRefused(String device) {
+    return 'No se hizo nada: no se aceptó en $device. Inténtalo de nuevo y acéptalo allí con su propio control.';
+  }
+
+  @override
+  String get phoneBackupTitle => '¿Enviar un respaldo al celular?';
+
+  @override
+  String get phoneBackupBody =>
+      'Un celular pide todo lo que hay en esta TV: tus listas con sus contraseñas, todos los perfiles con su PIN y lo que vio cada uno, y tus ajustes.';
+
+  @override
+  String get phoneRestoreTitle => '¿Restaurar un respaldo del celular?';
+
+  @override
+  String get phoneRestoreBody =>
+      'Sus listas, perfiles e historial se agregan a esta TV, y sus contraseñas, PIN y ajustes pueden sustituir a los de aquí.';
+
+  @override
+  String phoneSignInTitle(String email) {
+    return '¿Iniciar sesión en la sincronización como $email?';
+  }
+
+  @override
+  String phoneSignInBody(String server) {
+    return 'En $server. Esa cuenta recibe todo lo que hay en esta TV: tus listas con sus contraseñas, todos los perfiles con su PIN y lo que vio cada uno.';
+  }
+
+  @override
+  String get phoneOnlyYou =>
+      'Acepta solo si eres tú quien lo pide, con el control de esta TV: el del celular no funciona aquí.';
+
+  @override
+  String get phoneAccept => 'Aceptar';
 
   @override
   String get webUp => 'Arriba';

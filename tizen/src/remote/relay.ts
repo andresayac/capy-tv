@@ -1,7 +1,7 @@
 // The sync server's phone bridge (server: /v1/relay), for a TV app that cannot listen on a port:
 // a room whose id is the only way in, where the phone posts to "tv" and this TV to "phone", each
-// reading the other's messages by long polling. The server only carries what the companion seal
-// sealed: it cannot read any of it.
+// reading the other's messages by long polling. What the server carries here is sealed (seal.ts),
+// but the page on the phone comes from it too: see host.ts.
 import { log } from '../log';
 
 export interface Room {

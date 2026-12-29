@@ -74,6 +74,8 @@ CapyTvApp1.CapyTV`), which deletes what it saved.
   reachable sync server only the artwork shows. A title's Trailer button opens the whole trailer
   in the TV's YouTube app.
 - A web app cannot listen on a port, so the phone companion (QR) goes through the sync server's
-  bridge (`/v1/relay`), sealed end to end: it needs a reachable sync server too.
+  bridge (`/v1/relay`): it needs a reachable sync server too. What goes through it is sealed, but
+  that server also serves the page the phone opens, so the TV asks before it sends or takes a backup
+  or signs in (see "Phone bridge" in [server/README.md](../server/README.md)).
 - A web page cannot set its User-Agent: an Xtream playlist's own (set in the Flutter app) goes to
   AVPlay for the streams, but its lists and guide are asked for with the browser's.
