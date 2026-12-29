@@ -67,9 +67,26 @@ StartRecorder? recorderFor(String url) {
   return isHlsUrl(url) ? hlsRecorder : BackgroundRecorder.start;
 }
 
+/// Whether what a provider sent, by its [start], is text rather than a channel: the page of an
+/// account that expired or of a hotel's Wi-Fi comes as a good answer (200), often with no type or
+/// a wrong one, and as a channel's may too. Sound and picture have control bytes from the start;
+/// text has none. Null while there is too little to tell; one that ended so is no channel either.
+bool? isText(List<int> start) {
+  const enough = 512;
+  for (final b in start.take(enough)) {
+    // Tab, new lines and form feed are text's
+    if (b == 0x7F || (b < 0x20 && (b < 0x09 || b > 0x0D))) return false;
+  }
+  return start.length < enough ? null : true;
+}
+
+/// Whether [start] is an HLS playlist's.
+bool startsHls(List<int> start) => start.length >= 7 && String.fromCharCodes(start.take(7)) == '#EXTM3U';
+
 /// Records a channel that comes as one stream (MPEG-TS, as the player gets it) into a file, with
-/// no player: for recordings scheduled from the guide. A stream that drops, stalls or is refused is
-/// asked for again, a little later each time up to [lastRetry], and goes on in the same file.
+/// no player: for recordings scheduled from the guide. A stream that drops, stalls or is refused
+/// (also with a page instead of the channel) is asked for again, a little later each time up to
+/// [lastRetry], and goes on in the same file.
 class BackgroundRecorder implements ChannelRecorder {
   BackgroundRecorder._(this.source, this.file, Map<String, String> headers, this._onWriteError)
     // As the player asks for it, mpv's own, unless the playlist says otherwise
@@ -179,7 +196,8 @@ class BackgroundRecorder implements ChannelRecorder {
     final hls = (up.headers.contentType?.mimeType.toLowerCase() ?? '').contains('mpegurl');
     if (hls) unawaited(_end(RecorderEnd.hls));
     if (_ending || up.statusCode >= 400 || hls) return false;
-    var first = true, got = false;
+    var got = false;
+    List<int>? start = const []; // held until it shows what it is
     final ended = _connection = Completer<void>();
     void finish([Object? _]) {
       if (!ended.isCompleted) ended.complete();
@@ -189,13 +207,18 @@ class BackgroundRecorder implements ChannelRecorder {
         .timeout(stallTimeout)
         .listen(
           (chunk) {
-            if (first) {
-              first = false;
+            if (start case final held?) {
+              if (held.isNotEmpty) chunk = [...held, ...chunk];
+              start = chunk;
               // An HLS list sent as something else
-              if (chunk.length >= 7 && String.fromCharCodes(chunk.take(7)) == '#EXTM3U') {
+              if (startsHls(chunk)) {
                 unawaited(_end(RecorderEnd.hls));
                 return;
               }
+              final text = isText(chunk);
+              if (text ?? false) finish(); // a page: refused, nothing of it written
+              if (text ?? true) return;
+              start = null;
             }
             got = true;
             _bytes += chunk.length;

@@ -578,8 +578,10 @@ class HlsRecorder {
       try {
         final (_, bytes) = await _fetch(s.uri, cap: cap, range: s.range);
         final key = s.key;
-        if (key == null) return bytes;
-        return await _decrypt(bytes, await _key(key.uri!), key.ivFor(s.sequence));
+        final clear = key == null ? bytes : await _decrypt(bytes, await _key(key.uri!), key.ivFor(s.sequence));
+        // Nothing, or a page instead of the piece (the account expired): not had
+        if (isText(clear) ?? true) throw const FormatException('Not a piece');
+        return clear;
       } on Object {
         // Again, a moment later
       }

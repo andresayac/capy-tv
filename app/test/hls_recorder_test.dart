@@ -531,6 +531,39 @@ video.m3u8
     await provider.close(force: true);
   });
 
+  test('a page or nothing at all instead of the pieces is not written: they count as not coming', () async {
+    var first = 5, serving = true;
+    final (provider, base) = await _provider((req) async {
+      if (req.uri.path.endsWith('.m3u8')) {
+        await _playlist(req, _media(serving ? first : first++, 3));
+      } else if (serving) {
+        await _piece(req);
+      } else {
+        if (first.isEven) req.response.write('<html><p>Your account has expired</p></html>');
+        await req.response.close();
+      }
+    });
+    final said = <HlsProblem>[];
+    final file = File('${dir.path}/page.ts');
+    final rec = await HlsRecorder.start('$base/ch.m3u8', file, onUnusable: said.add);
+    await _until(() => rec.written >= 3);
+    final before = rec.written;
+    serving = false;
+    await _until(() => said.isNotEmpty, reason: 'a minute with no piece');
+    expect(said, [HlsProblem.unreachable]);
+    await rec.stop();
+    expect(rec.written, before);
+    expect(rec.missed, greaterThan(0));
+    expect(file.readAsBytesSync(), _segs([for (var n = 5; n < 5 + before; n++) n]));
+
+    // Nor does one begin with it
+    await expectLater(
+      HlsRecorder.start('$base/ch.m3u8', File('${dir.path}/none.ts')),
+      _refused(HlsProblem.unreachable),
+    );
+    await provider.close(force: true);
+  });
+
   test('pieces that stop coming end the recording, said once; what came is kept', () async {
     var polls = 0;
     final (provider, root) = await _provider((req) async {

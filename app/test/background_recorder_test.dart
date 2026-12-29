@@ -1,5 +1,6 @@
 // Recording a channel with no player: the stream into a file, asked for again when it drops.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -218,6 +219,42 @@ void main() {
     expect(asked[6].difference(dropped!), lessThan(const Duration(milliseconds: 400)));
     expect((recorder as BackgroundRecorder).tries, 7);
     await recorder.stop();
+    await provider.close(force: true);
+  });
+
+  test('a page or a message instead of the channel is refused, not written; the channel after it is', () async {
+    final sent = _bytes(1000, 1);
+    final hold = Completer<void>();
+    final (provider, url) = await _provider((req, n) async {
+      switch (n) {
+        case 0: // a page, in pieces, sent as if it were the channel
+          req.response.headers.contentType = ContentType('video', 'mp2t');
+          req.response.add(utf8.encode('\uFEFF<!DOCTYPE html>\n<html>'));
+          await req.response.flush();
+          req.response.add(
+            utf8.encode('<title>Página caducada</title>${'<p>Your account has expired</p>\r\n' * 40}</html>'),
+          );
+          await req.response.close();
+        case 1: // a line of text, and gone
+          req.response.write('{"error":"max connections"}');
+          await req.response.close();
+        default: // the channel, under a page's type as some panels send it, its first bytes alone
+          req.response.headers.contentType = ContentType.html;
+          req.response.add(const [0x47]);
+          await req.response.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          req.response.add(sent);
+          await req.response.flush();
+          await hold.future;
+      }
+    });
+    final file = File('${dir.path}/i.ts');
+    final recorder = await BackgroundRecorder.start(url, file);
+    await _until(() => recorder.bytes == sent.length + 1);
+    expect((recorder as BackgroundRecorder).tries, 3);
+    await recorder.stop();
+    expect(file.readAsBytesSync(), [0x47, ...sent]);
+    hold.complete();
     await provider.close(force: true);
   });
 }

@@ -53,4 +53,27 @@ void main() {
       'Canal 2026-11-11 21.05.00.ts',
     );
   });
+
+  test('two of one name at once go into two files, each with a name the list reads', () async {
+    final now = DateTime(2026, 11, 11, 21, 5, 59);
+    // The same channel in two playlists, or a main one and a backup, recording the same match
+    final files = await Future.wait([for (var i = 0; i < 3; i++) Recordings.newFile('La 1 - Match', now: now)]);
+    expect(
+      [for (final f in files) f.uri.pathSegments.last],
+      [
+        'La 1 - Match 2026-11-11 21.05.59.ts',
+        'La 1 - Match 2026-11-11 21.06.00.ts',
+        'La 1 - Match 2026-11-11 21.06.01.ts',
+      ],
+    );
+    // Some devices take these for the same file
+    expect((await Recordings.newFile('LA 1 - Match', now: now)).path, endsWith('21.06.02.ts'));
+    // One there from before this run of the app
+    File('${dir.path}/News 2026-11-11 21.05.59.ts').writeAsStringSync('x');
+    expect((await Recordings.newFile('News', now: now)).path, endsWith('News 2026-11-11 21.06.00.ts'));
+    for (final f in files) {
+      f.writeAsStringSync('x');
+    }
+    expect((await Recordings.list()).where((r) => r.title == 'La 1 - Match'), hasLength(3));
+  });
 }

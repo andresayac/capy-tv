@@ -61,21 +61,35 @@ abstract final class Recordings {
 
   static String _two(int n) => n.toString().padLeft(2, '0');
 
+  /// The names given in this run of the app, for files that may not be there yet: in lower case, as
+  /// some devices take two that differ only in that for one.
+  static final _given = <String>{};
+
   /// A new file for recording [title] now: MPEG-TS, which keeps any codec a channel sends and
   /// takes the jumps in a live stream's times. A title of nothing a file name may have is named
-  /// [untitled], in the app's language.
+  /// [untitled], in the app's language. Never one that is there or was given before: two channels
+  /// of one name (two playlists, a main one and a backup) may record the same programme together,
+  /// the later one then named a second after.
   static Future<File> newFile(String title, {DateTime? now, String untitled = 'Channel', String? owner}) async {
     final dir = await folder()
       ..createSync(recursive: true);
-    final t = now ?? DateTime.now();
+    var t = now ?? DateTime.now();
     var safe = title.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F\x7F]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     // A guide that puts the synopsis in the title: names go to 255 bytes, and the date takes 23
     while (utf8.encode(safe).length > 200) {
       safe = safe.characters.skipLast(1).toString();
     }
     safe = safe.trim();
-    final stamp = '${t.year}-${_two(t.month)}-${_two(t.day)} ${_two(t.hour)}.${_two(t.minute)}.${_two(t.second)}';
-    final file = File('${dir.path}$pathSeparator${safe.isEmpty ? untitled : safe} $stamp.ts');
+    File named() {
+      final stamp = '${t.year}-${_two(t.month)}-${_two(t.day)} ${_two(t.hour)}.${_two(t.minute)}.${_two(t.second)}';
+      return File('${dir.path}$pathSeparator${safe.isEmpty ? untitled : safe} $stamp.ts');
+    }
+
+    var file = named();
+    while (file.existsSync() || !_given.add(file.path.toLowerCase())) {
+      t = t.add(const Duration(seconds: 1));
+      file = named();
+    }
     if (owner != null) await _own(file, owner);
     return file;
   }

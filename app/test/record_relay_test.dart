@@ -304,6 +304,43 @@ void main() {
     await provider.close(force: true);
   });
 
+  test('a page instead of the channel is a refusal: said at first, and never written', () async {
+    final page = '<html>${'<p>Your account has expired</p>' * 40}</html>';
+    for (final body in [page, 'max connections']) {
+      var n = 0;
+      var channel = false;
+      final (provider, url) = await _provider((req) async {
+        if (channel && n++ == 0) {
+          req.response.add(_bytes(1000, 1));
+        } else {
+          req.response.write(body);
+        }
+        await req.response.close();
+      });
+      final said = <RelayProblem>[];
+      final file = File('${dir.path}/page${body.length}.ts'), scheduled = File('${dir.path}/tap${body.length}.ts');
+      final relay = await RecordRelay.start(url.toString(), onUnusable: said.add);
+      final (_, got) = await _read(relay.url);
+      expect(got, isEmpty);
+      expect(said, [RelayProblem.unreachable], reason: 'the player goes back to the channel directly');
+
+      // Midway: the channel came once, and the pages after it stay out of the files
+      channel = true;
+      await relay.recordTo(file);
+      final tap = relay.tap(scheduled);
+      await _read(relay.url);
+      await _read(relay.url);
+      await relay.recordTo(null);
+      await tap.stop();
+      expect(n, greaterThanOrEqualTo(2));
+      expect(said, hasLength(1));
+      expect(file.readAsBytesSync(), _bytes(1000, 1));
+      expect(scheduled.readAsBytesSync(), _bytes(1000, 1));
+      await relay.close();
+      await provider.close(force: true);
+    }
+  });
+
   group('while recording, a provider that goes quiet or hangs up', () {
     setUp(() {
       RecordRelay.stall = const Duration(milliseconds: 400);

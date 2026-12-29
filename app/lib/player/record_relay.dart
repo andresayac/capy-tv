@@ -190,22 +190,34 @@ class RecordRelay {
       return false;
     }
     _type = up.headers.contentType;
-    var first = true;
+    List<int>? start = const []; // held until it shows what it is
+    // A page instead of the channel (the account expired): as a provider that refuses it
+    void refused() {
+      start = null;
+      _endUpstream(cancel: true);
+      if (!_passed) _onUnusable?.call(RelayProblem.unreachable);
+    }
+
     // Its timer stops while the subscription is paused: a stream held for the player is not "gone"
     _upstream =
         up
             .timeout(stall)
             .listen(
               (chunk) {
-                if (first) {
-                  first = false;
+                if (start case final held?) {
+                  if (held.isNotEmpty) chunk = [...held, ...chunk];
+                  start = chunk;
                   // An HLS list sent as something else
-                  if (chunk.length >= 7 && String.fromCharCodes(chunk.take(7)) == '#EXTM3U') {
+                  if (startsHls(chunk)) {
                     _unusable = true;
                     _endUpstream(cancel: true);
                     _onUnusable?.call(RelayProblem.hls);
                     return;
                   }
+                  final text = isText(chunk);
+                  if (text ?? false) refused();
+                  if (text ?? true) return;
+                  start = null;
                 }
                 _passed = true;
                 _file?.add(chunk);
@@ -217,7 +229,8 @@ class RecordRelay {
                 _player?.add(chunk, keepUp: _recording);
               },
               onError: (Object _) => _endUpstream(),
-              onDone: _endUpstream,
+              // All of it too little to tell: a line of text
+              onDone: () => start?.isNotEmpty ?? false ? refused() : _endUpstream(),
               cancelOnError: true,
             )
           // Held until whoever asked for it is in place ([_balance]): what came with the answer
