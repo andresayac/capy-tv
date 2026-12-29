@@ -77,13 +77,13 @@ a good while streaming, else a little later each time (a provider answering with
 air" clip is not asked every second), and goes on in the same file; one that is found to be HLS
 only once asked for goes to the HLS recorder, when there is one. Recordings happen while the app
 runs, in the background too. On Android a notification says what records, and keeps Android from
-stopping the app meanwhile; waiting for one, an exact alarm wakes the app at its time, so Android
-15's six hours a day for such services are spent recording, not waiting (before 15 the
-notification also shows what comes next). Past those six hours Android stops it: a notification
-says so, and recording goes on once the app is opened. Back on the app's first screen leaves it
+stopping the app meanwhile; waiting for one, an exact alarm wakes the app at its time (before
+Android 15 the notification also shows what comes next). Android 15 stops a service that only
+downloads (`dataSync`) after six hours a day, so from Android 14 on this one is a `specialUse`,
+which has no such limit: a store such as Google Play would ask what it is for. Should Android stop
+it all the same, a notification says so, and recording goes on once the app is opened. Back on the app's first screen leaves it
 running, as Home does, while recordings are scheduled. If Android closed the app to free memory
-meanwhile, or the device started again (one still on then begins a minute later on Android 15,
-which refuses it at once), the wake-up records all the same: the service starts a
+meanwhile, or the device started again, the wake-up records all the same: the service starts a
 Flutter engine with no screen that runs the app's scheduler (`recordWhileClosed` in
 `app/lib/main.dart`), and as the app opens it takes over, going on in the same file. Swiped away
 while one records, the app stops it; one cut short so goes on in the same file when the app opens

@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import androidx.annotation.RequiresApi
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -31,11 +32,13 @@ import org.json.JSONException
  * the processor kept awake, and the Wi-Fi while one records, so a recording goes on with the
  * screen off. The recording itself is
  * the app's own code; without this Android stops or freezes an app in the background. Its type is
- * dataSync: what it keeps going is a download, the channel into a file.
+ * dataSync, what it keeps going being a download, the channel into a file; but specialUse from
+ * Android 14 on, where there is one: Android 15 stops a dataSync service after six hours a day, and
+ * a long recording, or a few on the same day, were cut there ([serviceType]).
  *
  * Waiting for one, an exact alarm ([RecordingAlarm]) wakes the app at its time and starts the
- * service, which an exact alarm may do from the background. Android 15 allows dataSync six hours a
- * day, so there it does not run meanwhile; before 15 it runs then too (asleep), which also keeps
+ * service, which an exact alarm may do from the background, so on Android 15 it does not run
+ * meanwhile; before 15 it runs then too (asleep), which also keeps
  * Android from closing the app to free memory. A wake-up that finds the app ended (Android closed
  * it, or the device started again) records all the same: this service starts a Flutter engine with
  * no screen that runs the app's scheduler ([recordWithoutApp]), until the app opens and takes over.
@@ -214,8 +217,7 @@ class RecordingService : Service() {
 
         /**
          * Says [title] and [text], starting the service the first time; [waiting] for one still to come,
-         * which needs no service where the wake-up starts it in time and Android counts its time
-         * (15+). False when Android did not let it start: an app in the background may not start one.
+         * which needs no service where the wake-up starts it in time (15+). False when Android did not let it start: an app in the background may not start one.
          */
         fun show(
             context: Context,
@@ -362,13 +364,12 @@ class RecordingService : Service() {
             val now = System.currentTimeMillis()
             val next = ahead(context).firstOrNull { it.end > now } ?: return forget(context)
             val (channel, closed) = words(context)
-            when {
-                next.at > now -> arm(context, next.at, next.title, next.text, channel, closed)
+            if (next.at > now) {
+                arm(context, next.at, next.title, next.text, channel, closed)
+            } else {
                 // Its time came while the device was off, and it is still on. Android 15 lets no
-                // dataSync service start because the device did, but one an exact alarm starts
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
-                    arm(context, now + 60_000L, next.title, next.text, channel, closed)
-                else -> woken(context, next.title, next.text, channel, closed)
+                // dataSync service start because the device did, but it does a specialUse one
+                woken(context, next.title, next.text, channel, closed)
             }
         }
 
@@ -469,6 +470,15 @@ class RecordingService : Service() {
                 .apply { setReferenceCounted(false) }
                 .also { lock = it }
 
+        /** What Android is told the service is for, of those in the manifest (see the class). */
+        private val serviceType: Int
+            @RequiresApi(Build.VERSION_CODES.Q)
+            get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+
         private const val CHANNEL = "recording"
         private const val NOTIFICATION = 2
         private const val PAUSED = 3
@@ -505,7 +515,10 @@ class RecordingService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Android 15 lets dataSync run six hours a day: past that it goes, and says so. */
+    /**
+     * Android's time for a service of its type is up: it goes, and says so. None is counted for
+     * specialUse, but not to answer, should one be some day, is a crash.
+     */
     override fun onTimeout(startId: Int, fgsType: Int) {
         cutShort()
     }
@@ -531,12 +544,12 @@ class RecordingService : Service() {
     fun refresh() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                startForeground(NOTIFICATION, notification(), serviceType)
             } else {
                 startForeground(NOTIFICATION, notification())
             }
         } catch (e: RuntimeException) {
-            // Not allowed now (Android 15's daily time for it used up)
+            // Not allowed now (started from the background, where Android lets no service)
             Log.w(TAG, "foreground not allowed", e)
             cutShort()
             return

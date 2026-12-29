@@ -12,6 +12,9 @@
     <!-- Recordings scheduled from the guide, made in the background with a notification saying so;
          the processor kept awake meanwhile, so they start on time with the screen off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- The same from Android 14 on, as a "special use": Android 15 stops a dataSync service after
+         six hours a day, whatever it records -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <!-- Keeps the CPU and Wi-Fi awake while a cast plays through this device's relay -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Waiting for one, the app is woken at its time (a recording the user scheduled, as a calendar
@@ -92,7 +95,11 @@
         <service
             android:name=".RecordingService"
             android:exported="false"
-            android:foregroundServiceType="dataSync"/>
+            android:foregroundServiceType="specialUse|dataSync">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Records a live TV channel into a file for as long as the programme the user scheduled lasts, which may be longer than a dataSync service may run in a day"/>
+        </service>
         <receiver
             android:name=".RecordingAlarm"
             android:exported="false"/>
