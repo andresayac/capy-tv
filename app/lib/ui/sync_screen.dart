@@ -522,10 +522,19 @@ class _SyncScreenState extends State<SyncScreen> {
                   children: [
                     const Icon(Icons.devices_rounded, size: 20, color: AppColors.muted),
                     const SizedBox(width: 12),
-                    Expanded(child: Text(d.name)),
-                    Text(
-                      d.current ? l.syncThisDevice : l.syncSeen(_time(d.seen.toLocal())),
-                      style: const TextStyle(color: AppColors.muted),
+                    // Under the name where both do not fit in a line: it left the name no room
+                    Expanded(
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 12,
+                        children: [
+                          Text(d.name),
+                          Text(
+                            d.current ? l.syncThisDevice : l.syncSeen(_time(d.seen.toLocal())),
+                            style: const TextStyle(color: AppColors.muted),
+                          ),
+                        ],
+                      ),
                     ),
                     // A lost phone, a TV given away: it gets nothing new
                     if (d.current)

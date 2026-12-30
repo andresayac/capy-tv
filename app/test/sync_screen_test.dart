@@ -33,7 +33,13 @@ void main() {
         ('GET', '/v1/devices') => {
           'devices': [
             {'id': 'a', 'device': 'This one', 'seen': '2026-12-01T10:00:00Z', 'current': true},
-            {'id': 'b', 'device': 'Phone', 'seen': '2026-12-01T10:00:00Z', 'current': false},
+            // Long to write, whatever the time zone here: it must fit beside the name, or go under it
+            {
+              'id': 'b',
+              'device': 'Phone',
+              'seen': DateTime(2026, 12, 20, 10, 30).toUtc().toIso8601String(),
+              'current': false,
+            },
           ],
         },
         ('DELETE', _) => const <String, Object>{},
